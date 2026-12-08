@@ -10,7 +10,7 @@ window.addEventListener('unhandledrejection', e => {
   try { const r = e.reason; if(window.SandNative && window.SandNative.jsError) window.SandNative.jsError('promise: ' + ((r && (r.stack||r.message)) || r)); } catch(x){}
 });
 
-const APP_VERSION='0.22.0';
+const APP_VERSION='0.23.0';
 
 /* Any JavaScript failure is shown on screen instead of leaving a blank page. */
 function sandFatal(msg){
@@ -362,6 +362,52 @@ function accKindName(k){ return k==='bank' ? 'حساب بنكي' : (k==='wallet'
 function accMoveName(k){ return k==='in' ? 'إيداع' : (k==='out' ? 'سحب' : (k==='transfer_in' ? 'تحويل داخل' : 'تحويل خارج')); }
 function openAccSheet(mode, id){ S.acc = { mode: mode, id: id || '' }; renderSheet(); }
 
+function stocktakeHTML(){
+  const w = activeWarehouse() || {};
+  const prods = DB.all('SELECT * FROM products ORDER BY name');
+  const last = DB.all('SELECT s.*, w.name AS wh FROM stocktakes s LEFT JOIN warehouses w ON w.id=s.warehouse_id ORDER BY s.created_at DESC LIMIT 10');
+  return `<div class="scroll">
+    <div class="screenhead"><button class="btn" data-act="nav" data-nav="products">رجوع</button><h1>جرد المخزن</h1></div>
+    <div class="card"><div class="row"><div class="t"><div class="n">${esc(w.name||'')}</div><div class="s">اكتب الكمية اللي عددتها فعليًا. سيب الخانة فاضية لو مش بتعد الصنف ده.</div></div></div></div>
+    <div class="card" style="padding:2px 14px;margin-top:10px">
+      ${prods.map(pr=>{ const exp = whQty(pr.id, w.id); return `<div class="row"><div class="t"><div class="n">${esc(pr.name)}</div><div class="s">المفروض ${Number(exp)} ${esc(pr.unit||'')}</div></div><input id="st_${pr.id}" type="number" inputmode="decimal" placeholder="—" style="width:88px;text-align:center"></div>`; }).join('')}
+    </div>
+    <button class="paybtn" style="margin-top:10px" data-act="savestocktake">حفظ الجرد</button>
+    <div class="sec-title">آخر الجرد</div>
+    <div class="card" style="padding:2px 14px">
+      ${last.map(s2=>`<div class="row"><div class="t"><div class="n">جرد #${s2.number} — ${esc(s2.wh||'')}</div><div class="s">${dt(s2.created_at)}</div></div><div class="v" style="color:${Number(s2.diff_value)<0?'var(--red)':'var(--green)'}">${money(s2.diff_value)}</div></div>`).join('') || `<div class="empty">مفيش جرد قبل كده</div>`}
+    </div>
+  </div>`;
+}
+function saveStocktake(){
+  const w = activeWarehouse(); if(!w){ toast('مفيش مخزن'); return; }
+  const prods = DB.all('SELECT * FROM products ORDER BY name');
+  const picks = [];
+  prods.forEach(pr=>{
+    const el = document.getElementById('st_'+pr.id); if(!el) return;
+    const raw = String(el.value||'').trim(); if(raw==='') return;
+    const counted = Number(raw); if(isNaN(counted)) return;
+    const expected = whQty(pr.id, w.id);
+    if(Math.abs(counted - expected) < 0.0001) return;
+    picks.push({ pr, expected, counted, diff: round2(counted - expected) });
+  });
+  if(!picks.length){ toast('مفيش فرق في الأصناف اللي عدّدتها'); return; }
+  const num = Number(DB.setting('stocktake_seq','1'));
+  const id = DB.uuid();
+  const diffValue = round2(picks.reduce((s2,p2)=>s2 + p2.diff*Number(p2.pr.cost||0), 0));
+  DB.run('INSERT INTO stocktakes(id,number,warehouse_id,note,diff_value,created_at,device) VALUES(?,?,?,?,?,?,?)',[id,num,w.id,'',diffValue,DB.now(),DB.deviceId()]);
+  picks.forEach(p2=>{
+    DB.run('INSERT INTO stocktake_items(id,stocktake_id,product_id,name,expected,counted,diff,cost) VALUES(?,?,?,?,?,?,?,?)',
+      [DB.uuid(), id, p2.pr.id, p2.pr.name, p2.expected, p2.counted, p2.diff, Number(p2.pr.cost||0)]);
+    setWhQty(p2.pr.id, w.id, p2.counted);
+    logStock(p2.pr.id, p2.diff<0?w.id:'', p2.diff<0?'':w.id, Math.abs(p2.diff), 'stocktake', 'جرد #'+num, 'تسوية جرد');
+  });
+  DB.setSetting('stocktake_seq', num+1);
+  DB.logChange('stocktake', id, 'create', { number:num, warehouse:w.name, diffValue, items:picks.length });
+  toast('تم حفظ الجرد #'+num);
+  render();
+}
+
 function accountsHTML(){
   const list = accounts();
   return `<div class="scroll">
@@ -556,7 +602,7 @@ function segHTML(){
 }
 
 function inventoryHTML(){
-  const head = `<div class="screenhead"><h1>المخزون</h1>${S.invSub==='products'?`<button class="btn gold" data-act="newproduct">+ صنف جديد</button><button class="btn" data-act="labels">ملصقات</button>`:''}${S.invSub==='purchases'?`<button class="btn gold" data-act="newpurchase">+ فاتورة شراء</button>`:''}${S.invSub==='suppliers'?`<button class="btn gold" data-act="newsupplier">+ مورد</button>`:''}</div>${segHTML()}`;
+  const head = `<div class="screenhead"><h1>المخزون</h1>${S.invSub==='products'?`<button class="btn gold" data-act="newproduct">+ صنف جديد</button><button class="btn" data-act="nav" data-nav="stocktake">جرد</button><button class="btn" data-act="labels">ملصقات</button>`:''}${S.invSub==='purchases'?`<button class="btn gold" data-act="newpurchase">+ فاتورة شراء</button>`:''}${S.invSub==='suppliers'?`<button class="btn gold" data-act="newsupplier">+ مورد</button>`:''}</div>${segHTML()}`;
   if(S.invSub==='purchases') return `<div class="scroll">${head}${purchasesListHTML()}</div>`;
   if(S.invSub==='suppliers') return `<div class="scroll">${head}${suppliersListHTML()}</div>`;
   return productsHTML(head);
@@ -1076,6 +1122,9 @@ function reportHTML(){
     <div class="sec-title">قيمة المخزون</div>
     <div class="card" style="padding:2px 14px">
       ${hideProfit()?'':`<div class="row"><div class="t"><div class="n">بسعر التكلفة</div><div class="s">${stockVal.n} صنف</div></div><div class="v">${money(stockVal.c)}</div></div>`}
+      ${(()=>{ const spanS = span.replace(/i\.created_at/g,'s.created_at');
+        const st = DB.one(`SELECT COALESCE(SUM(si.diff*si.cost),0) v, COUNT(*) n FROM stocktake_items si JOIN stocktakes s ON s.id=si.stocktake_id WHERE ${spanS}`);
+        return Number(st.n) ? `<div class="row"><div class="t"><div class="n">تسويات الجرد</div><div class="s">${st.n} صنف اختلف</div></div><div class="v" style="color:${Number(st.v)<0?'var(--red)':'var(--green)'}">${money(st.v)}</div></div>` : ''; })()}
       <div class="row"><div class="t"><div class="n">بسعر البيع</div><div class="s">لو اتباع كله</div></div><div class="v">${money(stockVal.p)}</div></div>
     </div>
 
@@ -1633,6 +1682,7 @@ function moreHTML(){
       <div class="row"><div class="t"><div class="n">البيانات</div><div class="s">محفوظة على الجهاز، تعمل بدون إنترنت</div></div></div>
       <div class="row" data-act="nav" data-nav="report"><div class="t"><div class="n">تنبيهات المخزون</div><div class="s">${lowStockCount()?lowStockCount()+' صنف تحت حد التنبيه':'كل الأصناف فوق حد التنبيه'}</div></div><div class="v" style="color:${lowStockCount()?'var(--red)':'var(--green)'}">${lowStockCount()?'تنبيه':'سليم'}</div></div>
       ${hideProfit()?'':`<div class="row" data-act="nav" data-nav="expenses"><div class="t"><div class="n">المصروفات</div><div class="s">إيجار، كهرباء، مرتبات — تُخصم من الربح</div></div><div class="v">فتح</div></div>`}
+      <div class="row" data-act="nav" data-nav="stocktake"><div class="t"><div class="n">الجرد الفعلي</div><div class="s">عدّ الأصناف وسجّل الفرق كتسوية</div></div><div class="v">فتح</div></div>
       <div class="row" data-act="nav" data-nav="warehouses"><div class="t"><div class="n">المخازن</div><div class="s">مخازن متعددة وتحويل بينها</div></div><div class="v">${warehouses().length}</div></div>
       <div class="row" data-act="nav" data-nav="accounts"><div class="t"><div class="n">الصندوق والحسابات</div><div class="s">خزائن وحسابات بنكية وتحويل بينها</div></div><div class="v">${money(accountsTotal())}</div></div>
       <div class="row" data-act="printers"><div class="t"><div class="n">الطابعة الحرارية</div><div class="s">${esc(DB.setting('printer_address','') ? (DB.setting('printer_name','')||'طابعة مختارة') : 'لم يتم اختيار طابعة')}</div></div><div class="v">تغيير</div></div>
@@ -1658,7 +1708,7 @@ function moreHTML(){
 }
 
 /* ---------- render ---------- */
-const SCREENS = { sale:saleHTML, products:inventoryHTML, inventory:inventoryHTML, productform:productFormHTML, purchaseform:purchaseFormHTML, purchase:()=>purchaseHTML(S.purchaseId), supplierform:supplierFormHTML, invoices:financeHTML, finance:financeHTML, customers:financeHTML, credit:financeHTML, labels:labelsHTML, plans:plansHTML, printers:printersHTML, customerform:customerFormHTML, customer:()=>customerHTML(S.customerId), invoice:()=>invoiceHTML(S.invoiceId), returnform:returnHTML, invoiceedit:invoiceEditHTML, expenses:expensesHTML, expenseform:expenseFormHTML, report:reportHTML, more:moreHTML, receipt:receiptHTML, accounts:accountsHTML, account:()=>accountHTML(S.accId), warehouses:warehousesHTML, warehouse:()=>warehouseHTML(S.whId) };
+const SCREENS = { sale:saleHTML, products:inventoryHTML, inventory:inventoryHTML, productform:productFormHTML, purchaseform:purchaseFormHTML, purchase:()=>purchaseHTML(S.purchaseId), supplierform:supplierFormHTML, invoices:financeHTML, finance:financeHTML, customers:financeHTML, credit:financeHTML, labels:labelsHTML, plans:plansHTML, printers:printersHTML, customerform:customerFormHTML, customer:()=>customerHTML(S.customerId), invoice:()=>invoiceHTML(S.invoiceId), returnform:returnHTML, invoiceedit:invoiceEditHTML, expenses:expensesHTML, expenseform:expenseFormHTML, report:reportHTML, more:moreHTML, receipt:receiptHTML, accounts:accountsHTML, account:()=>accountHTML(S.accId), warehouses:warehousesHTML, warehouse:()=>warehouseHTML(S.whId), stocktake:stocktakeHTML };
 function render(){
   if(hideProfit() && (S.tab==='expenses'||S.tab==='expenseform')){ S.tab='more'; toast('المصروفات للمالك فقط'); }
   const tab = S.tab;
@@ -1711,6 +1761,7 @@ document.addEventListener('click', e=>{
     case 'whtransfer': openWhSheet('transfer', id); break;
     case 'savewhtransfer': saveWarehouseTransfer(); break;
     case 'warehouse': S.whId=id; S.tab='warehouse'; render(); break;
+    case 'savestocktake': saveStocktake(); break;
     case 'pin': pinPress(id); break;
     case 'pindel': pinDel(); break;
     case 'pincancel': pinCancel(); break;
