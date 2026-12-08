@@ -63,6 +63,11 @@ const DB = (function(){
   CREATE TABLE IF NOT EXISTS accounts(id TEXT PRIMARY KEY, name TEXT, kind TEXT DEFAULT 'cash', opening REAL DEFAULT 0, note TEXT, sort INTEGER DEFAULT 0, created_at TEXT);
   CREATE TABLE IF NOT EXISTS account_moves(id TEXT PRIMARY KEY, account_id TEXT, kind TEXT, amount REAL DEFAULT 0, ref TEXT, note TEXT, created_at TEXT, device TEXT);
   CREATE INDEX IF NOT EXISTS ix_moves_acc ON account_moves(account_id);
+  CREATE TABLE IF NOT EXISTS warehouses(id TEXT PRIMARY KEY, name TEXT, note TEXT, sort INTEGER DEFAULT 0, created_at TEXT);
+  CREATE TABLE IF NOT EXISTS warehouse_stock(warehouse_id TEXT, product_id TEXT, qty REAL DEFAULT 0, PRIMARY KEY(warehouse_id, product_id));
+  CREATE TABLE IF NOT EXISTS stock_moves(id TEXT PRIMARY KEY, product_id TEXT, from_wh TEXT, to_wh TEXT, qty REAL DEFAULT 0,
+    kind TEXT, ref TEXT, note TEXT, created_at TEXT, device TEXT);
+  CREATE INDEX IF NOT EXISTS ix_stock_moves ON stock_moves(product_id, created_at);
   `;
 
   /* Old installs already have these tables without the newer columns; add them once. */
@@ -137,6 +142,17 @@ const DB = (function(){
       )) / 100;
       run('INSERT INTO accounts(id,name,kind,opening,note,sort,created_at) VALUES(?,?,?,?,?,?,?)',
         [uuid(),'الخزنة الرئيسية','cash',open, open ? 'رصيد افتتاحي محسوب من الحركة السابقة' : '', 0, now()]);
+    }
+    /* One warehouse on old installs: every existing stock figure moves into it, so nothing is lost
+       and products.stock keeps meaning "total across warehouses". */
+    const whs = one('SELECT COUNT(*) c FROM warehouses');
+    if(!whs || !whs.c){
+      const wid = uuid();
+      run('INSERT INTO warehouses(id,name,note,sort,created_at) VALUES(?,?,?,?,?)',
+        [wid, setting('store_name','المخزن الرئيسي') || 'المخزن الرئيسي', '', 0, now()]);
+      const prods = all('SELECT id, stock FROM products');
+      prods.forEach(pr => { run('INSERT OR REPLACE INTO warehouse_stock(warehouse_id,product_id,qty) VALUES(?,?,?)', [wid, pr.id, Number(pr.stock)||0]); });
+      setSetting('active_warehouse', wid);
     }
     await saveBytes(db.export());
     ready = true;

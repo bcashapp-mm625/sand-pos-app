@@ -10,7 +10,7 @@ window.addEventListener('unhandledrejection', e => {
   try { const r = e.reason; if(window.SandNative && window.SandNative.jsError) window.SandNative.jsError('promise: ' + ((r && (r.stack||r.message)) || r)); } catch(x){}
 });
 
-const APP_VERSION='0.21.0';
+const APP_VERSION='0.22.0';
 
 /* Any JavaScript failure is shown on screen instead of leaving a blank page. */
 function sandFatal(msg){
@@ -22,7 +22,7 @@ function sandFatal(msg){
 }
 window.addEventListener('error', e => sandFatal((e.message||'') + ' — ' + String(e.filename||'').split('/').pop() + ':' + (e.lineno||'')));
 window.addEventListener('unhandledrejection', e => sandFatal(String((e.reason && e.reason.message) || e.reason || '')));
-const S = { tab:'sale', cart:[], cat:'all', q:'', form:null, invoiceId:null, lastInvoice:null, payOpen:false, method:'cash', invSub:'products', pform:null, sform:null, purchaseId:null, finSub:'invoices', creditId:'', payNow:'', customerId:null, custForm:null, payCustomer:null, rep:'today', labelQty:{}, printMode:null, disc:0, edit:null, ret:null, expForm:null, editInv:null, owner:false, pin:null, acc:null, accId:null };
+const S = { tab:'sale', cart:[], cat:'all', q:'', form:null, invoiceId:null, lastInvoice:null, payOpen:false, method:'cash', invSub:'products', pform:null, sform:null, purchaseId:null, finSub:'invoices', creditId:'', payNow:'', customerId:null, custForm:null, payCustomer:null, rep:'today', labelQty:{}, printMode:null, disc:0, edit:null, ret:null, expForm:null, editInv:null, owner:false, pin:null, acc:null, accId:null, wh:null, whId:null };
 const $ = s => document.querySelector(s);
 const esc = s => String(s==null?'':s).replace(/[&<>"']/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const fmt = n => (Math.round((Number(n)||0)*100)/100).toFixed(2);
@@ -212,6 +212,134 @@ function editSheetHTML(){
   return '';
 }
 
+function openWhSheet(mode, id){ S.wh = { mode: mode, id: id || '' }; renderSheet(); }
+function warehousesHTML(){
+  const list = warehouses(), act = activeWarehouse() || {};
+  return `<div class="scroll">
+    <div class="screenhead"><button class="btn" data-act="nav" data-nav="more">رجوع</button><h1>المخازن</h1></div>
+    <div class="card" style="padding:2px 14px">
+      ${list.map(w=>{ const q = DB.one('SELECT COALESCE(SUM(qty),0) q FROM warehouse_stock WHERE warehouse_id=?',[w.id]).q;
+        return `<div class="row" data-act="warehouse" data-id="${w.id}"><div class="t"><div class="n">${esc(w.name)}${w.id===act.id?' · النشط':''}</div><div class="s">${Number(q)} وحدة</div></div><div class="v">فتح</div></div>`; }).join('') || `<div class="empty">لا مخازن</div>`}
+    </div>
+    <div style="display:flex;gap:10px;margin-top:10px">
+      <button class="btn gold" style="flex:1;justify-content:center" data-act="newwh">+ مخزن</button>
+      <button class="btn" style="flex:1;justify-content:center" data-act="whtransfer">تحويل</button>
+    </div>
+    <div class="muted" style="margin:10px 2px">البيع والصرف يتخصموا من المخزن النشط والشراء يدخل عليه. غيّر النشط من اسم المخزن فوق.</div>
+  </div>`;
+}
+function warehouseHTML(id){
+  const w = DB.one('SELECT * FROM warehouses WHERE id=?',[id]); if(!w) return warehousesHTML();
+  const items = DB.all('SELECT p.id,p.name,p.unit,w.qty,p.price FROM warehouse_stock w JOIN products p ON p.id=w.product_id WHERE w.warehouse_id=? AND w.qty<>0 ORDER BY p.name',[id]);
+  const moves = DB.all('SELECT m.*, p.name FROM stock_moves m LEFT JOIN products p ON p.id=m.product_id WHERE m.from_wh=? OR m.to_wh=? ORDER BY m.created_at DESC LIMIT 40',[id,id]);
+  const total = round2(items.reduce((s2,it)=>s2+Number(it.qty)*Number(it.price),0));
+  return `<div class="scroll">
+    <div class="screenhead"><button class="btn" data-act="nav" data-nav="warehouses">رجوع</button><h1>${esc(w.name)}</h1></div>
+    <div class="card"><div class="row"><div class="t"><div class="n">قيمة المخزون بسعر البيع</div><div class="s">${items.length} صنف</div></div><div class="v" style="font-size:16px">${money(total)}</div></div></div>
+    <div style="display:flex;gap:8px;margin-top:10px">
+      <button class="btn gold" style="flex:1;justify-content:center" data-act="setwh" data-id="${w.id}">اجعله النشط</button>
+      <button class="btn" style="flex:1;justify-content:center" data-act="whtransfer" data-id="${w.id}">تحويل منه</button>
+    </div>
+    <div class="sec-title">الأصناف</div>
+    <div class="card" style="padding:2px 14px">
+      ${items.map(it=>`<div class="row"><div class="t"><div class="n">${esc(it.name)}</div><div class="s">${Number(it.qty)} ${esc(it.unit||'')}</div></div><div class="v">${money(Number(it.qty)*Number(it.price))}</div></div>`).join('') || `<div class="empty">المخزن فاضي</div>`}
+    </div>
+    <div class="sec-title">آخر الحركة</div>
+    <div class="card" style="padding:2px 14px">
+      ${moves.map(m=>`<div class="row"><div class="t"><div class="n">${esc(m.name||'')} — ${m.kind==='in'?'دخول':(m.kind==='out'?'خروج':'تحويل')}</div><div class="s">${dt(m.created_at)}${m.ref?' · '+esc(m.ref):''}</div></div><div class="v">${Number(m.qty)}</div></div>`).join('') || `<div class="empty">لا حركة بعد</div>`}
+    </div>
+  </div>`;
+}
+function whSheetHTML(){
+  const e = S.wh; if(!e) return '';
+  const list = warehouses(), act = activeWarehouse() || {};
+  const back = `<button class="btn" style="width:100%;justify-content:center;margin-top:8px" data-act="closesheet">رجوع</button>`;
+  if(e.mode==='pick'){
+    return `<div class="sheet"><h3>المخزن النشط</h3>
+      ${list.map(w=>{ const q = DB.one('SELECT COALESCE(SUM(qty),0) q FROM warehouse_stock WHERE warehouse_id=?',[w.id]).q;
+        return `<div class="row" data-act="setwh" data-id="${w.id}"><div class="t"><div class="n">${esc(w.name)}${w.id===act.id?' ✓':''}</div><div class="s">${Number(q)} وحدة</div></div><div class="v">${w.id===act.id?'الحالي':'اختيار'}</div></div>`; }).join('')}
+      <button class="btn gold" style="width:100%;justify-content:center;margin-top:10px" data-act="nav" data-nav="warehouses">إدارة المخازن والتحويلات</button>
+      ${back}</div>`;
+  }
+  if(e.mode==='new'){
+    return `<div class="sheet"><h3>مخزن جديد</h3>
+      <div class="field"><label>الاسم</label><input id="wh_name" placeholder="فرع / مخزن"></div>
+      <button class="paybtn" data-act="savewh">حفظ</button>${back}</div>`;
+  }
+  if(e.mode==='transfer'){
+    if(list.length<2) return `<div class="sheet"><h3>تحويل بين المخازن</h3><div class="muted" style="margin-bottom:10px">لازم مخزنين على الأقل. أضف مخزن تاني الأول.</div><button class="btn gold" style="width:100%;justify-content:center" data-act="newwh">+ مخزن جديد</button>${back}</div>`;
+    const prods = DB.all('SELECT id,name FROM products ORDER BY name');
+    const fromId = e.id || act.id;
+    const toId = (list.find(w=>w.id!==fromId)||{}).id;
+    return `<div class="sheet"><h3>تحويل بين المخازن</h3>
+      <div class="field"><label>الصنف</label><select id="wh_prod">${prods.map(pr=>`<option value="${pr.id}">${esc(pr.name)} — متاح ${Number(whQty(pr.id,fromId))}</option>`).join('')}</select></div>
+      <div class="field"><label>من</label><select id="wh_from">${list.map(w=>`<option value="${w.id}" ${w.id===fromId?'selected':''}>${esc(w.name)}</option>`).join('')}</select></div>
+      <div class="field"><label>إلى</label><select id="wh_to">${list.map(w=>`<option value="${w.id}" ${w.id===toId?'selected':''}>${esc(w.name)}</option>`).join('')}</select></div>
+      <div class="field"><label>الكمية</label><input id="wh_qty" type="number" inputmode="decimal" placeholder="0"></div>
+      <button class="paybtn" data-act="savewhtransfer">تحويل</button>${back}</div>`;
+  }
+  return '';
+}
+function saveWarehouse(){
+  const name = (($('#wh_name')||{}).value||'').trim(); if(!name){ toast('اكتب اسم المخزن'); return; }
+  const id = DB.uuid();
+  DB.run('INSERT INTO warehouses(id,name,note,sort,created_at) VALUES(?,?,?,?,?)',[id,name,'',warehouses().length,DB.now()]);
+  DB.logChange('warehouse', id, 'create', { name });
+  S.wh = null; S.whId = id; S.tab = 'warehouse'; toast('تم إنشاء المخزن'); render();
+}
+function saveWarehouseTransfer(){
+  const e = S.wh; if(!e) return;
+  const productId = ($('#wh_prod')||{}).value || '';
+  const from = ($('#wh_from')||{}).value || '';
+  const to = ($('#wh_to')||{}).value || '';
+  const qty = Number(($('#wh_qty')||{}).value)||0;
+  if(!productId || !from || !to){ toast('اختر الصنف والمخزنين'); return; }
+  if(from===to){ toast('اختر مخزنين مختلفين'); return; }
+  if(qty<=0){ toast('اكتب كمية أكبر من صفر'); return; }
+  const have = whQty(productId, from);
+  if(qty > have + 0.0001){ toast('المتاح في المخزن '+fmt(have)+' بس'); return; }
+  stockTransfer(productId, from, to, qty, '');
+  S.wh = null; S.whId = from; S.tab = 'warehouse'; toast('تم التحويل'); render();
+}
+
+/* ---------- warehouses ---------- */
+function warehouses(){ return DB.all('SELECT * FROM warehouses ORDER BY sort, created_at'); }
+function activeWarehouse(){ const id=DB.setting('active_warehouse',''); let w=DB.one('SELECT * FROM warehouses WHERE id=?',[id]); if(!w) w=warehouses()[0]; return w; }
+function whQty(productId, whId){ const r=DB.one('SELECT qty FROM warehouse_stock WHERE warehouse_id=? AND product_id=?',[whId,productId]); return Number(r?r.qty:0); }
+function setWhQty(productId, whId, qty){
+  if(!productId || !whId) return;
+  DB.run('INSERT INTO warehouse_stock(warehouse_id,product_id,qty) VALUES(?,?,?) ON CONFLICT(warehouse_id,product_id) DO UPDATE SET qty=excluded.qty',[whId,productId,round2(qty)]);
+  DB.run('UPDATE products SET stock=COALESCE((SELECT SUM(qty) FROM warehouse_stock WHERE product_id=?),0), updated_at=? WHERE id=?',[productId, DB.now(), productId]);
+}
+function logStock(productId, fromWh, toWh, qty, kind, ref, note){
+  DB.run('INSERT INTO stock_moves(id,product_id,from_wh,to_wh,qty,kind,ref,note,created_at,device) VALUES(?,?,?,?,?,?,?,?,?,?)',
+    [DB.uuid(), productId, fromWh||'', toWh||'', round2(qty), kind, ref||'', note||'', DB.now(), DB.deviceId()]);
+}
+function stockOut(productId, qty, ref, whId){
+  const w = whId || (activeWarehouse()||{}).id; if(!w || !productId || !Number(qty)) return;
+  setWhQty(productId, w, whQty(productId,w) - Math.abs(Number(qty)));
+  logStock(productId, w, '', Math.abs(Number(qty)), 'out', ref, '');
+}
+function stockIn(productId, qty, ref, whId){
+  const w = whId || (activeWarehouse()||{}).id; if(!w || !productId || !Number(qty)) return;
+  setWhQty(productId, w, whQty(productId,w) + Math.abs(Number(qty)));
+  logStock(productId, '', w, Math.abs(Number(qty)), 'in', ref, '');
+}
+function stockAdjust(productId, delta, ref, whId){
+  const w = whId || (activeWarehouse()||{}).id; const d = Number(delta)||0;
+  if(!w || !productId || !d) return;
+  setWhQty(productId, w, whQty(productId,w) + d);
+  logStock(productId, d<0?w:'', d<0?'':w, Math.abs(d), d<0?'out':'in', ref, 'تعديل');
+}
+function stockTransfer(productId, fromWh, toWh, qty, note){
+  const q = Math.abs(Number(qty)||0);
+  if(!productId || !fromWh || !toWh || fromWh===toWh || !q) return false;
+  setWhQty(productId, fromWh, whQty(productId,fromWh) - q);
+  setWhQty(productId, toWh, whQty(productId,toWh) + q);
+  logStock(productId, fromWh, toWh, q, 'transfer', 'تحويل مخزون', note||'');
+  return true;
+}
+
 /* ---------- cash boxes and bank accounts ---------- */
 function accounts(){ return DB.all('SELECT * FROM accounts ORDER BY sort, created_at'); }
 function accBalance(id){
@@ -336,9 +464,10 @@ function saveAccTransfer(){
 
 function renderSheet(){
   const el = $('#sheet');
-  if(S.edit || S.payOpen || S.pin || S.acc){ const t=document.querySelector('.toast'); if(t){ clearTimeout(t._h); t.classList.remove('on'); } }
+  if(S.edit || S.payOpen || S.pin || S.acc || S.wh){ const t=document.querySelector('.toast'); if(t){ clearTimeout(t._h); t.classList.remove('on'); } }
   if(S.pin){ el.hidden=false; el.innerHTML=pinScreenHTML(); return; }
   if(S.acc){ el.hidden=false; el.innerHTML=accSheetHTML(); return; }
+  if(S.wh){ el.hidden=false; el.innerHTML=whSheetHTML(); return; }
   if(S.edit){ el.hidden=false; el.innerHTML = editSheetHTML(); return; }
   if(!S.payOpen){ el.hidden=true; el.innerHTML=''; return; }
   el.hidden=false;
@@ -374,7 +503,7 @@ function doPay(){
     DB.run('INSERT INTO invoice_items(id,invoice_id,product_id,name,qty,price,cost,total,disc,is_service) VALUES(?,?,?,?,?,?,?,?,?,?)',
       [DB.uuid(), id, i.product_id||'', i.name, i.qty, i.price, i.cost, lineNet(i), Number(i.disc)||0, i.is_service?1:0]);
     if(i.product_id && !i.is_service){
-      DB.run('UPDATE products SET stock=stock-?, updated_at=? WHERE id=?', [i.qty, at, i.product_id]);
+      stockOut(i.product_id, i.qty, 'فاتورة #'+num);
       DB.logChange('product', i.product_id, 'stock_out', { qty:i.qty, invoice:num });
     }
   });
@@ -486,14 +615,17 @@ function saveProduct(id){
   const oldCost = id ? Number((DB.one('SELECT cost FROM products WHERE id=?',[id])||{}).cost||0) : 0;
   const rec = { name, barcode:g('f_barcode'), category_id:g('f_cat'), unit:g('f_unit'),
     price:Number(g('f_price')||0), cost:costEl?Number(costEl.value||0):oldCost, stock:Number(g('f_stock')||0), min_stock:Number(g('f_min')||0) };
+  const wh = activeWarehouse();
   if(id){
-    DB.run('UPDATE products SET name=?,barcode=?,category_id=?,unit=?,price=?,cost=?,stock=?,min_stock=?,updated_at=? WHERE id=?',
-      [rec.name,rec.barcode,rec.category_id,rec.unit,rec.price,rec.cost,rec.stock,rec.min_stock,DB.now(),id]);
+    DB.run('UPDATE products SET name=?,barcode=?,category_id=?,unit=?,price=?,cost=?,min_stock=?,updated_at=? WHERE id=?',
+      [rec.name,rec.barcode,rec.category_id,rec.unit,rec.price,rec.cost,rec.min_stock,DB.now(),id]);
+    if(wh) setWhQty(id, wh.id, rec.stock);
     DB.logChange('product', id, 'update', rec);
   } else {
     const nid = DB.uuid();
     DB.run('INSERT INTO products(id,name,barcode,category_id,unit,price,cost,stock,min_stock,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)',
-      [nid,rec.name,rec.barcode,rec.category_id,rec.unit,rec.price,rec.cost,rec.stock,rec.min_stock,DB.now(),DB.now()]);
+      [nid,rec.name,rec.barcode,rec.category_id,rec.unit,rec.price,rec.cost,0,rec.min_stock,DB.now(),DB.now()]);
+    if(wh) setWhQty(nid, wh.id, rec.stock);
     DB.logChange('product', nid, 'create', rec);
   }
   S.form = null; S.tab='products'; render(); toast('تم الحفظ');
@@ -617,7 +749,7 @@ function doReturn(){
     DB.run('INSERT INTO return_items(id,return_id,product_id,name,qty,price,cost,total) VALUES(?,?,?,?,?,?,?,?)',
       [DB.uuid(), id, l.product_id || '', l.name, q, l.price, l.cost, round2(q * Number(l.price))]);
     if(l.product_id && !Number(l.is_service)){
-      DB.run('UPDATE products SET stock=stock+?, updated_at=? WHERE id=?', [q, at, l.product_id]);
+      stockIn(l.product_id, q, 'مرتجع #'+num);
       DB.logChange('product', l.product_id, 'stock_return', { qty: q, returnNo: num });
     }
   });
@@ -655,7 +787,7 @@ function cancelInvoice(id){
     if(!it.product_id || Number(it.is_service)) return;
     const back = round2(Number(it.qty) - returnedQty(id, it.name));
     if(back > 0){
-      DB.run('UPDATE products SET stock=stock+?, updated_at=? WHERE id=?', [back, at, it.product_id]);
+      stockAdjust(it.product_id, back, 'إلغاء فاتورة #'+(inv.number||''));
       DB.logChange('product', it.product_id, 'stock_cancel', { qty: back, invoice: inv.number });
     }
   });
@@ -701,7 +833,7 @@ function saveInvoiceEdit(){
   planned.forEach(({ it, q, pr }) => {
     if(it.product_id && !Number(it.is_service)){
       const delta = round2(Number(it.qty) - q);
-      if(delta !== 0) DB.run('UPDATE products SET stock=stock+?, updated_at=? WHERE id=?', [delta, at, it.product_id]);
+      if(delta !== 0) stockAdjust(it.product_id, delta, 'تعديل فاتورة #'+(inv.number||''));
     }
     DB.run('UPDATE invoice_items SET qty=?, price=?, total=? WHERE id=?', [q, pr, round2(q*pr - Number(it.disc||0)), it.id]);
   });
@@ -831,7 +963,8 @@ function savePurchase(){
   f.lines.forEach(l=>{
     DB.run('INSERT INTO purchase_items(id,purchase_id,product_id,name,qty,cost,total) VALUES(?,?,?,?,?,?,?)',
       [DB.uuid(), id, l.product_id, l.name, l.qty, l.cost, l.qty*l.cost]);
-    DB.run('UPDATE products SET stock=stock+?, cost=?, updated_at=? WHERE id=?', [l.qty, l.cost, at, l.product_id]);
+    stockIn(l.product_id, l.qty, 'شراء #'+num);
+    DB.run('UPDATE products SET cost=?, updated_at=? WHERE id=?', [l.cost, at, l.product_id]);
     DB.logChange('product', l.product_id, 'stock_in', { qty:l.qty, cost:l.cost, purchase:num });
   });
   if(!paid && sup) DB.run('UPDATE suppliers SET balance=COALESCE(balance,0)+? WHERE id=?', [total, sup]);
@@ -1500,6 +1633,7 @@ function moreHTML(){
       <div class="row"><div class="t"><div class="n">البيانات</div><div class="s">محفوظة على الجهاز، تعمل بدون إنترنت</div></div></div>
       <div class="row" data-act="nav" data-nav="report"><div class="t"><div class="n">تنبيهات المخزون</div><div class="s">${lowStockCount()?lowStockCount()+' صنف تحت حد التنبيه':'كل الأصناف فوق حد التنبيه'}</div></div><div class="v" style="color:${lowStockCount()?'var(--red)':'var(--green)'}">${lowStockCount()?'تنبيه':'سليم'}</div></div>
       ${hideProfit()?'':`<div class="row" data-act="nav" data-nav="expenses"><div class="t"><div class="n">المصروفات</div><div class="s">إيجار، كهرباء، مرتبات — تُخصم من الربح</div></div><div class="v">فتح</div></div>`}
+      <div class="row" data-act="nav" data-nav="warehouses"><div class="t"><div class="n">المخازن</div><div class="s">مخازن متعددة وتحويل بينها</div></div><div class="v">${warehouses().length}</div></div>
       <div class="row" data-act="nav" data-nav="accounts"><div class="t"><div class="n">الصندوق والحسابات</div><div class="s">خزائن وحسابات بنكية وتحويل بينها</div></div><div class="v">${money(accountsTotal())}</div></div>
       <div class="row" data-act="printers"><div class="t"><div class="n">الطابعة الحرارية</div><div class="s">${esc(DB.setting('printer_address','') ? (DB.setting('printer_name','')||'طابعة مختارة') : 'لم يتم اختيار طابعة')}</div></div><div class="v">تغيير</div></div>
     </div>
@@ -1524,12 +1658,13 @@ function moreHTML(){
 }
 
 /* ---------- render ---------- */
-const SCREENS = { sale:saleHTML, products:inventoryHTML, inventory:inventoryHTML, productform:productFormHTML, purchaseform:purchaseFormHTML, purchase:()=>purchaseHTML(S.purchaseId), supplierform:supplierFormHTML, invoices:financeHTML, finance:financeHTML, customers:financeHTML, credit:financeHTML, labels:labelsHTML, plans:plansHTML, printers:printersHTML, customerform:customerFormHTML, customer:()=>customerHTML(S.customerId), invoice:()=>invoiceHTML(S.invoiceId), returnform:returnHTML, invoiceedit:invoiceEditHTML, expenses:expensesHTML, expenseform:expenseFormHTML, report:reportHTML, more:moreHTML, receipt:receiptHTML, accounts:accountsHTML, account:()=>accountHTML(S.accId) };
+const SCREENS = { sale:saleHTML, products:inventoryHTML, inventory:inventoryHTML, productform:productFormHTML, purchaseform:purchaseFormHTML, purchase:()=>purchaseHTML(S.purchaseId), supplierform:supplierFormHTML, invoices:financeHTML, finance:financeHTML, customers:financeHTML, credit:financeHTML, labels:labelsHTML, plans:plansHTML, printers:printersHTML, customerform:customerFormHTML, customer:()=>customerHTML(S.customerId), invoice:()=>invoiceHTML(S.invoiceId), returnform:returnHTML, invoiceedit:invoiceEditHTML, expenses:expensesHTML, expenseform:expenseFormHTML, report:reportHTML, more:moreHTML, receipt:receiptHTML, accounts:accountsHTML, account:()=>accountHTML(S.accId), warehouses:warehousesHTML, warehouse:()=>warehouseHTML(S.whId) };
 function render(){
   if(hideProfit() && (S.tab==='expenses'||S.tab==='expenseform')){ S.tab='more'; toast('المصروفات للمالك فقط'); }
   const tab = S.tab;
   document.querySelectorAll('.nav button').forEach(b=>b.classList.toggle('on', b.dataset.nav===tab || (tab==='receipt'&&b.dataset.nav==='sale') || (tab==='productform'&&b.dataset.nav==='products') || (tab==='invoice'&&b.dataset.nav==='invoices') || (['customers','credit','customerform','customer'].includes(tab)&&b.dataset.nav==='invoices')));
   $('#view').innerHTML = (SCREENS[tab]||saleHTML)();
+  const pillName = $('#storeName'); if(pillName){ const aw = activeWarehouse(); pillName.textContent = aw ? aw.name : DB.setting('store_name','المخزن الرئيسي'); }
   const badge = $('#cartBadge'); const c = cartCount();
   badge.hidden = c===0; badge.textContent = c;
   renderSheet();
@@ -1550,7 +1685,7 @@ document.addEventListener('input', e=>{
 });
 document.addEventListener('click', e=>{
   const b = e.target.closest('[data-act],[data-nav]'); if(!b) return;
-  if(b.dataset.nav){ S.tab = b.dataset.nav; S.q=''; if(S.tab!=='productform') S.form=null; if(S.tab==='inventory') S.tab='products'; if(S.tab==='invoices') S.tab='finance'; if(S.tab==='finance') S.finSub='invoices'; render(); return; }
+  if(b.dataset.nav){ S.acc=null; S.wh=null; S.tab = b.dataset.nav; S.q=''; if(S.tab!=='productform') S.form=null; if(S.tab==='inventory') S.tab='products'; if(S.tab==='invoices') S.tab='finance'; if(S.tab==='finance') S.finSub='invoices'; render(); return; }
   const act = b.dataset.act, id = b.dataset.id;
   switch(act){
     case 'cat': S.cat=id; render(); break;
@@ -1560,7 +1695,7 @@ document.addEventListener('click', e=>{
     case 'pay': openPay(); break;
     case 'method': S.method=id; renderSheet(); break;
     case 'confirmpay': doPay(); break;
-    case 'closesheet': S.payOpen=false; S.edit=null; S.acc=null; renderSheet(); break;
+    case 'closesheet': S.payOpen=false; S.edit=null; S.acc=null; S.wh=null; renderSheet(); break;
     case 'account': S.accId=id; S.tab='account'; render(); break;
     case 'newacc': openAccSheet('new'); break;
     case 'accdep': openAccSheet('deposit', id); break;
@@ -1569,6 +1704,13 @@ document.addEventListener('click', e=>{
     case 'saveacc': saveAccount(); break;
     case 'accmove': saveAccMove(); break;
     case 'acctransfer': saveAccTransfer(); break;
+    case 'store': openWhSheet('pick'); break;
+    case 'setwh': DB.setSetting('active_warehouse', id); S.wh=null; toast('المخزن النشط اتغير'); render(); break;
+    case 'newwh': openWhSheet('new'); break;
+    case 'savewh': saveWarehouse(); break;
+    case 'whtransfer': openWhSheet('transfer', id); break;
+    case 'savewhtransfer': saveWarehouseTransfer(); break;
+    case 'warehouse': S.whId=id; S.tab='warehouse'; render(); break;
     case 'pin': pinPress(id); break;
     case 'pindel': pinDel(); break;
     case 'pincancel': pinCancel(); break;
