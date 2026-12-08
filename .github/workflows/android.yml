@@ -27,7 +27,7 @@ jobs:
           VER=$(grep -m1 versionName app/build.gradle.kts | sed 's/.*"\(.*\)".*/\1/')
           CODE=$(grep -m1 versionCode app/build.gradle.kts | grep -o '[0-9]\+')
           cp app/build/outputs/apk/release/app-release.apk out/SAND-POS-$VER.apk
-          cp admin/build/outputs/apk/release/app-release.apk out/SAND-ADMIN-$VER.apk
+          cp admin/build/outputs/apk/release/*.apk out/SAND-ADMIN-$VER.apk
           echo "VER=$VER" >> $GITHUB_ENV
           echo "CODE=$CODE" >> $GITHUB_ENV
       - uses: actions/upload-artifact@v4
