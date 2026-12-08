@@ -10,7 +10,7 @@ window.addEventListener('unhandledrejection', e => {
   try { const r = e.reason; if(window.SandNative && window.SandNative.jsError) window.SandNative.jsError('promise: ' + ((r && (r.stack||r.message)) || r)); } catch(x){}
 });
 
-const APP_VERSION='0.24.0';
+const APP_VERSION='0.25.0';
 
 /* Any JavaScript failure is shown on screen instead of leaving a blank page. */
 function sandFatal(msg){
@@ -22,7 +22,7 @@ function sandFatal(msg){
 }
 window.addEventListener('error', e => sandFatal((e.message||'') + ' — ' + String(e.filename||'').split('/').pop() + ':' + (e.lineno||'')));
 window.addEventListener('unhandledrejection', e => sandFatal(String((e.reason && e.reason.message) || e.reason || '')));
-const S = { tab:'sale', cart:[], cat:'all', q:'', form:null, invoiceId:null, lastInvoice:null, payOpen:false, method:'cash', invSub:'products', pform:null, sform:null, purchaseId:null, finSub:'invoices', creditId:'', payNow:'', customerId:null, custForm:null, payCustomer:null, rep:'today', labelQty:{}, printMode:null, disc:0, edit:null, ret:null, expForm:null, editInv:null, owner:false, pin:null, acc:null, accId:null, wh:null, whId:null, incForm:null };
+const S = { tab:'sale', cart:[], cat:'all', q:'', form:null, invoiceId:null, lastInvoice:null, payOpen:false, method:'cash', invSub:'products', pform:null, sform:null, purchaseId:null, finSub:'invoices', creditId:'', payNow:'', customerId:null, custForm:null, payCustomer:null, rep:'today', labelQty:{}, printMode:null, disc:0, edit:null, ret:null, expForm:null, editInv:null, owner:false, pin:null, acc:null, accId:null, wh:null, whId:null, incForm:null, quoteId:null };
 const $ = s => document.querySelector(s);
 const esc = s => String(s==null?'':s).replace(/[&<>"']/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const fmt = n => (Math.round((Number(n)||0)*100)/100).toFixed(2);
@@ -153,6 +153,7 @@ function cartHTML(){
     <div class="cpextra">
       <button class="cpchip" data-act="editinv">خصم الفاتورة${Number(S.disc)>0?' −'+fmt(S.disc):''}</button>
       <button class="cpchip" data-act="addsvc">إضافة خدمة</button>
+      <button class="cpchip" data-act="savequote">عرض سعر</button>
     </div>
     ${Number(S.disc)>0?`<div class="cpdisc"><span>الخصم</span><span>−${fmt(S.disc)} ${cur()}</span></div>`:''}
     <div class="cp-total"><div class="lbl">الإجمالي</div><div class="val">${fmt(cartTotal())}</div><span class="cur">${cur()}</span></div>
@@ -680,8 +681,73 @@ function saveProduct(id){
 }
 
 /* ---------- invoices ---------- */
+function quotesListHTML(){
+  const rows = DB.all("SELECT * FROM invoices WHERE kind='quote' ORDER BY created_at DESC LIMIT 60");
+  return `<div class="card" style="padding:2px 14px">
+    ${rows.map(q=>`<div class="row" data-act="quote" data-id="${q.id}"><div class="t"><div class="n">عرض سعر #${q.number}${q.status==='converted'?' · اتحول':''}</div><div class="s">${dt(q.created_at)}</div></div><div class="v">${money(q.total)}</div></div>`).join('') || `<div class="empty">لا عروض أسعار بعد</div>`}
+  </div>`;
+}
+function quoteHTML(id){
+  const q = DB.one('SELECT * FROM invoices WHERE id=?',[id]); if(!q) return financeHTML();
+  const items = DB.all('SELECT * FROM invoice_items WHERE invoice_id=? ORDER BY rowid',[id]);
+  return `<div class="scroll">
+    <div class="screenhead"><button class="btn" data-act="finsub" data-id="quotes">رجوع</button><h1>عرض سعر #${q.number}</h1></div>
+    <div class="card">
+      ${items.map(it=>`<div class="row"><div class="t"><div class="n">${esc(it.name)}</div><div class="s">${Number(it.qty)} × ${fmt(it.price)}</div></div><div class="v">${money(it.total)}</div></div>`).join('')}
+      <div class="row" style="border-top:1px solid var(--line)"><div class="t"><div class="n">الإجمالي</div></div><div class="v" style="font-size:16px">${money(q.total)}</div></div>
+    </div>
+    <div class="muted" style="margin:8px 2px">عرض السعر مش بيخصم مخزون ولا بيدخل خزنة. لما العميل يوافق حوّله لفاتورة.</div>
+    <button class="paybtn" style="margin-top:10px" data-act="usequote" data-id="${q.id}">حوّله لفاتورة</button>
+    <button class="btn gold" style="width:100%;justify-content:center;margin-top:10px" data-act="sharequote" data-id="${q.id}">مشاركة العرض</button>
+    <button class="btn" style="width:100%;justify-content:center;margin-top:10px;color:var(--red)" data-act="delquote" data-id="${q.id}">حذف العرض</button>
+  </div>`;
+}
+function saveQuote(){
+  if(!S.cart.length){ toast('الفاتورة فاضية'); return; }
+  const num = Number(DB.setting('quote_seq','1'));
+  const id = DB.uuid(), total = cartTotal(), at = DB.now();
+  DB.run('INSERT INTO invoices(id,number,kind,customer_id,total,paid,pay_method,status,due,discount,created_at,device) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',
+    [id, num, 'quote', S.creditId||'', total, 0, '', 'quote', 0, Number(S.disc)||0, at, DB.deviceId()]);
+  S.cart.forEach(i=>{
+    DB.run('INSERT INTO invoice_items(id,invoice_id,product_id,name,qty,price,cost,total,disc,is_service) VALUES(?,?,?,?,?,?,?,?,?,?)',
+      [DB.uuid(), id, i.product_id||'', i.name, i.qty, i.price, i.cost, lineNet(i), Number(i.disc)||0, i.is_service?1:0]);
+  });
+  DB.setSetting('quote_seq', num+1);
+  DB.logChange('quote', id, 'create', { number:num, total });
+  S.cart = []; S.disc = 0; S.tab = 'finance'; S.finSub = 'quotes';
+  toast('تم حفظ عرض السعر #'+num);
+  render();
+}
+function useQuote(id){
+  const q = DB.one("SELECT * FROM invoices WHERE id=? AND kind='quote'",[id]); if(!q) return;
+  const items = DB.all('SELECT * FROM invoice_items WHERE invoice_id=? ORDER BY rowid',[id]);
+  if(!items.length){ toast('العرض فاضي'); return; }
+  S.cart = items.map(it=>({ product_id: it.product_id||'', name: it.name, price: Number(it.price), cost: Number(it.cost)||0, qty: Number(it.qty), disc: Number(it.disc)||0, is_service: Number(it.is_service)||0 }));
+  DB.run("UPDATE invoices SET status='converted' WHERE id=?",[id]);
+  S.tab = 'sale'; toast('العرض اتحمل في السلة — كمّل الدفع');
+  render();
+}
+function quoteShareText(q){
+  const shop = DB.setting('shop_name','متجر سند');
+  const c = cur();
+  const items = DB.all('SELECT * FROM invoice_items WHERE invoice_id=? ORDER BY rowid',[q.id]);
+  const out = [shop, `عرض سعر #${q.number}`, '----------------'];
+  items.forEach(it => out.push(`${it.name} × ${Number(it.qty)} = ${fmt(it.total)} ${c}`));
+  out.push('----------------');
+  out.push(`الإجمالي: ${fmt(q.total)} ${c}`);
+  out.push('الأسعار سارية لغاية إشعار آخر');
+  return out.join('\n');
+}
+function shareQuote(id){
+  const q = DB.one('SELECT * FROM invoices WHERE id=?',[id]); if(!q) return;
+  const text = quoteShareText(q);
+  try { if(window.SandNative && window.SandNative.shareText){ window.SandNative.shareText(text); return; } } catch(e){ jsError('sharequote: '+e.message); }
+  try { if(navigator.clipboard && navigator.clipboard.writeText){ navigator.clipboard.writeText(text); toast('اتنسخ العرض — الصقه في واتساب'); return; } } catch(e){ jsError('clipboard2: '+e.message); }
+  toast('المشاركة مش متاحة هنا');
+}
+
 function invoicesListHTML(){
-  const list = DB.all(`SELECT i.*, c.name AS customer FROM invoices i LEFT JOIN customers c ON c.id=i.customer_id ORDER BY i.created_at DESC LIMIT 50`);
+  const list = DB.all(`SELECT i.*, c.name AS customer FROM invoices i LEFT JOIN customers c ON c.id=i.customer_id WHERE COALESCE(i.kind,'sale')<>'quote' ORDER BY i.created_at DESC LIMIT 50`);
   const rows = list.map(i=>`<div class="row"${i.status==='canceled'?' style="opacity:.55"':''} data-act="invoice" data-id="${i.id}">
       <div class="t"><div class="n">فاتورة #${i.number}${i.status==='canceled'?' <span class="tag disc">ملغاة</span>':''}${i.customer?' · '+esc(i.customer):''}</div><div class="s">${dt(i.created_at)} · ${METHODS[i.pay_method]||''}${Number(i.due)>0?' · باقي '+fmt(i.due):''}</div></div>
       <div class="v"${i.status==='canceled'?' style="text-decoration:line-through"':''}>${money(i.total)}</div>
@@ -1137,8 +1203,8 @@ function reportHTML(){
   const span = per==='week' ? "date(i.created_at) >= date('now','localtime','-6 days')"
              : per==='month' ? "date(i.created_at) >= date('now','localtime','-29 days')"
              : per==='today' ? "date(i.created_at) = date('now','localtime')" : "1=1";
-  const k = DB.one(`SELECT COUNT(*) n, COALESCE(SUM(i.total),0) t, COALESCE(SUM(i.paid),0) p, COALESCE(SUM(i.due),0) d FROM invoices i WHERE ${span} AND i.status<>'canceled'`);
-  const prof = DB.one(`SELECT COALESCE(SUM(ii.qty*(ii.price-ii.cost)),0) v FROM invoice_items ii JOIN invoices i ON i.id=ii.invoice_id WHERE ${span} AND i.status<>'canceled'`);
+  const k = DB.one(`SELECT COUNT(*) n, COALESCE(SUM(i.total),0) t, COALESCE(SUM(i.paid),0) p, COALESCE(SUM(i.due),0) d FROM invoices i WHERE ${span} AND i.status<>'canceled' AND i.kind<>'quote'`);
+  const prof = DB.one(`SELECT COALESCE(SUM(ii.qty*(ii.price-ii.cost)),0) v FROM invoice_items ii JOIN invoices i ON i.id=ii.invoice_id WHERE ${span} AND i.status<>'canceled' AND i.kind<>'quote'`);
   const spanR = span.replace(/i\.created_at/g, 'r.created_at');
   const ret = DB.one(`SELECT COUNT(*) n, COALESCE(SUM(r.total),0) t FROM invoice_returns r WHERE ${spanR}`);
   const retProf = DB.one(`SELECT COALESCE(SUM(ri.qty*(ri.price-ri.cost)),0) v FROM return_items ri JOIN invoice_returns r ON r.id=ri.return_id WHERE ${spanR}`);
@@ -1146,9 +1212,9 @@ function reportHTML(){
   const exp = DB.one(`SELECT COUNT(*) n, COALESCE(SUM(e.amount),0) t FROM expenses e WHERE ${spanE}`);
   const spanI = span.replace(/i\.created_at/g, 'ic.created_at');
   const inc = DB.one(`SELECT COUNT(*) n, COALESCE(SUM(ic.amount),0) t FROM incomes ic WHERE ${spanI}`);
-  const items = DB.one(`SELECT COALESCE(SUM(ii.qty),0) q FROM invoice_items ii JOIN invoices i ON i.id=ii.invoice_id WHERE ${span} AND i.status<>'canceled'`);
-  const top = DB.all(`SELECT ii.name, SUM(ii.qty) q, SUM(ii.total) t FROM invoice_items ii JOIN invoices i ON i.id=ii.invoice_id WHERE ${span} AND i.status<>'canceled' GROUP BY ii.name ORDER BY t DESC LIMIT 6`);
-  const byMethod = DB.all(`SELECT i.pay_method m, COUNT(*) n, SUM(i.total) t FROM invoices i WHERE ${span} AND i.status<>'canceled' GROUP BY i.pay_method ORDER BY t DESC`);
+  const items = DB.one(`SELECT COALESCE(SUM(ii.qty),0) q FROM invoice_items ii JOIN invoices i ON i.id=ii.invoice_id WHERE ${span} AND i.status<>'canceled' AND i.kind<>'quote'`);
+  const top = DB.all(`SELECT ii.name, SUM(ii.qty) q, SUM(ii.total) t FROM invoice_items ii JOIN invoices i ON i.id=ii.invoice_id WHERE ${span} AND i.status<>'canceled' AND i.kind<>'quote' GROUP BY ii.name ORDER BY t DESC LIMIT 6`);
+  const byMethod = DB.all(`SELECT i.pay_method m, COUNT(*) n, SUM(i.total) t FROM invoices i WHERE ${span} AND i.status<>'canceled' AND i.kind<>'quote' GROUP BY i.pay_method ORDER BY t DESC`);
   const topCust = DB.all(`SELECT c.name, COUNT(*) n, SUM(i.total) t, SUM(i.due) d FROM invoices i JOIN customers c ON c.id=i.customer_id WHERE i.customer_id<>'' AND ${span} GROUP BY c.id ORDER BY t DESC LIMIT 5`);
   const low = DB.all(`SELECT * FROM products WHERE stock <= min_stock ORDER BY stock LIMIT 8`);
   const stockVal = DB.one(`SELECT COALESCE(SUM(stock*cost),0) c, COALESCE(SUM(stock*price),0) p, COUNT(*) n FROM products`);
@@ -1630,13 +1696,14 @@ function customers(){
   return DB.all('SELECT * FROM customers ORDER BY balance DESC, name');
 }
 function financeHTML(){
-  const seg = [['invoices','الفواتير'],['returns','المرتجعات'],['customers','العملاء'],['credit','الآجل']];
+  const seg = [['invoices','الفواتير'],['quotes','عروض'],['returns','المرتجعات'],['customers','العملاء'],['credit','الآجل']];
   const btn = S.finSub==='customers' ? `<button class="btn gold" data-act="newcustomer">+ عميل</button>` : '';
   const head = `<div class="screenhead"><h1>المالية</h1>${btn}</div>
     <div class="seg">${seg.map(([k,v])=>`<button class="seg-b ${S.finSub===k?'on':''}" data-act="finsub" data-id="${k}">${v}</button>`).join('')}</div>`;
   if(S.finSub==='customers') return `<div class="scroll">${head}${customersListHTML()}</div>`;
   if(S.finSub==='credit') return `<div class="scroll">${head}${creditHTML()}</div>`;
   if(S.finSub==='returns') return `<div class="scroll">${head}${returnsListHTML()}</div>`;
+  if(S.finSub==='quotes') return `<div class="scroll">${head}${quotesListHTML()}</div>`;
   return `<div class="scroll">${head}${invoicesListHTML()}</div>`;
 }
 
@@ -1785,7 +1852,7 @@ function moreHTML(){
 }
 
 /* ---------- render ---------- */
-const SCREENS = { sale:saleHTML, products:inventoryHTML, inventory:inventoryHTML, productform:productFormHTML, purchaseform:purchaseFormHTML, purchase:()=>purchaseHTML(S.purchaseId), supplierform:supplierFormHTML, invoices:financeHTML, finance:financeHTML, customers:financeHTML, credit:financeHTML, labels:labelsHTML, plans:plansHTML, printers:printersHTML, customerform:customerFormHTML, customer:()=>customerHTML(S.customerId), invoice:()=>invoiceHTML(S.invoiceId), returnform:returnHTML, invoiceedit:invoiceEditHTML, expenses:expensesHTML, expenseform:expenseFormHTML, report:reportHTML, more:moreHTML, receipt:receiptHTML, accounts:accountsHTML, account:()=>accountHTML(S.accId), warehouses:warehousesHTML, warehouse:()=>warehouseHTML(S.whId), stocktake:stocktakeHTML, incomes:incomesHTML, incomeform:incomeFormHTML };
+const SCREENS = { sale:saleHTML, products:inventoryHTML, inventory:inventoryHTML, productform:productFormHTML, purchaseform:purchaseFormHTML, purchase:()=>purchaseHTML(S.purchaseId), supplierform:supplierFormHTML, invoices:financeHTML, finance:financeHTML, customers:financeHTML, credit:financeHTML, labels:labelsHTML, plans:plansHTML, printers:printersHTML, customerform:customerFormHTML, customer:()=>customerHTML(S.customerId), invoice:()=>invoiceHTML(S.invoiceId), returnform:returnHTML, invoiceedit:invoiceEditHTML, expenses:expensesHTML, expenseform:expenseFormHTML, report:reportHTML, more:moreHTML, receipt:receiptHTML, accounts:accountsHTML, account:()=>accountHTML(S.accId), warehouses:warehousesHTML, warehouse:()=>warehouseHTML(S.whId), stocktake:stocktakeHTML, incomes:incomesHTML, incomeform:incomeFormHTML, quote:()=>quoteHTML(S.quoteId) };
 function render(){
   if(hideProfit() && ['expenses','expenseform','incomes','incomeform'].includes(S.tab)){ S.tab='more'; toast('الإيرادات والمصروفات للمالك فقط'); }
   const tab = S.tab;
@@ -1843,6 +1910,11 @@ document.addEventListener('click', e=>{
     case 'saveincome': saveIncome(); break;
     case 'delincome': { DB.run('DELETE FROM incomes WHERE id=?',[id]); toast('حُذف الإيراد'); render(); break; }
     case 'shareinvoice': shareInvoice(id); break;
+    case 'savequote': saveQuote(); break;
+    case 'quote': S.quoteId=id; S.tab='quote'; render(); break;
+    case 'usequote': useQuote(id); break;
+    case 'sharequote': shareQuote(id); break;
+    case 'delquote': { DB.run("DELETE FROM invoice_items WHERE invoice_id=?",[id]); DB.run("DELETE FROM invoices WHERE id=? AND kind='quote'",[id]); toast('اتحذف العرض'); S.tab='finance'; S.finSub='quotes'; render(); break; }
     case 'pin': pinPress(id); break;
     case 'pindel': pinDel(); break;
     case 'pincancel': pinCancel(); break;

@@ -23,8 +23,8 @@ android {
         applicationId = "com.sandpos.admin"
         minSdk = 26
         targetSdk = 34
-        versionCode = 26
-        versionName = "0.24.0"
+        versionCode = 27
+        versionName = "0.25.0"
         buildConfigField("String", "VERSION_URL", "\"\"")
     }
 
