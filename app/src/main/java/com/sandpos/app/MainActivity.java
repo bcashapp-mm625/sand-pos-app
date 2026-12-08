@@ -47,6 +47,8 @@ import java.io.StringWriter;
 public class MainActivity extends Activity {
     private static final String START_URL = "https://appassets.androidplatform.net/assets/www/index.html";
     private static final String CRASH_FILE = "last-crash.txt";
+    private static final String RUN_FILE = "running.marker";
+    private static final String JS_LOG = "js-errors.log";
 
     private FrameLayout root;
     private WebView web;
@@ -91,7 +93,13 @@ public class MainActivity extends Activity {
             return;
         }
         String previous = readCrash();
-        if (previous != null) showError("التطبيق أُغلق في المرة السابقة", previous);
+        String marker = readText(RUN_FILE);
+        if (previous != null) {
+            showError("التطبيق أُغلق في المرة السابقة", previous + jsTail());
+        } else if (marker != null) {
+            showError("أُغلق التطبيق فجأة أثناء الاستخدام",
+                    marker + "\n\nلم يسجّل التطبيق استثناءً بنفسه، فالأرجح أن النظام أغلق العملية (ذاكرة منخفضة) أو أُغلق التطبيق من الخلفية." + jsTail());
+        }
     }
 
     private void buildWeb() {
@@ -119,7 +127,19 @@ public class MainActivity extends Activity {
                 try { v.postDelayed(MainActivity.this::checkForUpdate, 1500); } catch (Throwable ignored) { }
             }
             @Override public boolean onRenderProcessGone(WebView v, RenderProcessGoneDetail detail) {
-                showError("توقف محرك العرض", "أغلق التطبيق وافتحه مرة أخرى.");
+                final boolean crashed = detail != null && detail.didCrash();
+                appendLog(JS_LOG, "renderer gone, didCrash=" + crashed + ", stage=" + stage);
+                try { root.removeView(v); v.destroy(); } catch (Throwable ignored) { }
+                web = null;
+                showError("توقف محرك العرض",
+                        (crashed ? "انهار محرك عرض الصفحة." : "أغلق النظام محرك عرض الصفحة لضغط الذاكرة.")
+                        + "\n\nسيُعاد فتح الواجهة خلال لحظات. بياناتك محفوظة على الجهاز.");
+                try {
+                    root.postDelayed(() -> {
+                        try { root.removeAllViews(); buildWeb(); }
+                        catch (Throwable t) { showError("تعذّر إعادة تشغيل الواجهة", describe(t)); }
+                    }, 1500);
+                } catch (Throwable ignored) { }
                 return true;
             }
         });
@@ -247,7 +267,9 @@ public class MainActivity extends Activity {
     private void installCrashHandler() {
         final Thread.UncaughtExceptionHandler previous = Thread.getDefaultUncaughtExceptionHandler();
         Thread.setDefaultUncaughtExceptionHandler((t, e) -> {
-            saveCrash("مرحلة: " + stage + "\n\n" + describe(e));
+            saveCrash("مرحلة: " + stage + "\nالخيط: " + (t == null ? "?" : t.getName())
+                    + (t != null && t == android.os.Looper.getMainLooper().getThread() ? " (الواجهة)" : "")
+                    + "\nالوقت: " + now() + "\n\n" + describe(e));
             if (previous != null) previous.uncaughtException(t, e);
         });
     }
@@ -273,15 +295,21 @@ public class MainActivity extends Activity {
         }
     }
 
-    private void saveCrash(String text) {
-        try (FileOutputStream out = new FileOutputStream(new File(getFilesDir(), CRASH_FILE))) {
-            out.write((text + "\n\nنسخة " + BuildConfig.VERSION_NAME).getBytes("UTF-8"));
+    private String now() {
+        try {
+            return new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", java.util.Locale.US).format(new java.util.Date());
+        } catch (Throwable t) { return ""; }
+    }
+
+    private void writeText(String name, String text) {
+        try (FileOutputStream out = new FileOutputStream(new File(getFilesDir(), name))) {
+            out.write(text.getBytes("UTF-8"));
         } catch (Throwable ignored) { }
     }
 
-    private String readCrash() {
+    private String readText(String name) {
         try {
-            File f = new File(getFilesDir(), CRASH_FILE);
+            File f = new File(getFilesDir(), name);
             if (!f.exists()) return null;
             java.io.FileInputStream in = new java.io.FileInputStream(f);
             byte[] buf = new byte[(int) f.length()];
@@ -294,13 +322,49 @@ public class MainActivity extends Activity {
         }
     }
 
-    private void clearCrash() {
-        try { new File(getFilesDir(), CRASH_FILE).delete(); } catch (Throwable ignored) { }
+    private void deleteFile(String name) {
+        try { new File(getFilesDir(), name).delete(); } catch (Throwable ignored) { }
     }
+
+    /** Small rolling log, used for things that do not kill the process but explain a freeze. */
+    private void appendLog(String name, String line) {
+        try {
+            String old = readText(name);
+            String s = (old == null ? "" : old) + now() + "  " + line + "\n";
+            if (s.length() > 8000) s = s.substring(s.length() - 8000);
+            writeText(name, s);
+        } catch (Throwable ignored) { }
+    }
+
+    private String jsTail() {
+        try {
+            String s = readText(JS_LOG);
+            if (s == null || s.trim().isEmpty()) return "";
+            if (s.length() > 900) s = s.substring(s.length() - 900);
+            return "\n\nآخر ما سجّلته الواجهة:\n" + s;
+        } catch (Throwable t) { return ""; }
+    }
+
+    private void saveCrash(String text) {
+        writeText(CRASH_FILE, text + "\n\nنسخة " + BuildConfig.VERSION_NAME);
+    }
+
+    private String readCrash() { return readText(CRASH_FILE); }
+
+    private void clearCrash() { deleteFile(CRASH_FILE); }
 
     @Override protected void onResume() {
         super.onResume();
+        try {
+            writeText(RUN_FILE, "المرحلة: " + stage + "\nالوقت: " + now() + "\nالنسخة: " + BuildConfig.VERSION_NAME);
+        } catch (Throwable ignored) { }
         try { if (web != null) checkForUpdate(); } catch (Throwable ignored) { }
+    }
+
+    /** A clean step away from the screen removes the marker; a kill leaves it behind for the next launch. */
+    @Override protected void onPause() {
+        try { deleteFile(RUN_FILE); } catch (Throwable ignored) { }
+        super.onPause();
     }
 
     @Override protected void onDestroy() {
@@ -313,33 +377,47 @@ public class MainActivity extends Activity {
         if (web != null && web.canGoBack()) web.goBack(); else super.onBackPressed();
     }
 
-    /** Bridge: version, and one notification call. Nothing else in this build. */
+    /**
+     * Bridge. Every method is wrapped: an exception thrown from a JavascriptInterface method is
+     * uncaught on the bridge thread and would end the process, so each one returns or logs a value
+     * instead of throwing.
+     */
     public class Bridge {
-        @JavascriptInterface public String version() { return BuildConfig.VERSION_NAME; }
-        @JavascriptInterface public int versionCode() { return BuildConfig.VERSION_CODE; }
+        @JavascriptInterface public String version() {
+            try { return BuildConfig.VERSION_NAME; } catch (Throwable t) { return ""; }
+        }
 
-        @JavascriptInterface public void checkNow() { checkForUpdate(); }
+        @JavascriptInterface public int versionCode() {
+            try { return BuildConfig.VERSION_CODE; } catch (Throwable t) { return 0; }
+        }
+
+        @JavascriptInterface public void checkNow() {
+            try { checkForUpdate(); } catch (Throwable t) { appendLog(JS_LOG, "checkNow: " + t); }
+        }
 
         @JavascriptInterface public void install(final String url) {
-            runOnUiThread(() -> {
-                try {
-                    IntentFilter f = new IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE);
-                    if (!downloadReceiverOn) {
-                        if (android.os.Build.VERSION.SDK_INT >= 33) registerReceiver(onDownloaded, f, Context.RECEIVER_EXPORTED);
-                        else registerReceiver(onDownloaded, f);
-                        downloadReceiverOn = true;
+            try {
+                runOnUiThread(() -> {
+                    try {
+                        IntentFilter f = new IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE);
+                        if (!downloadReceiverOn) {
+                            if (android.os.Build.VERSION.SDK_INT >= 33) registerReceiver(onDownloaded, f, Context.RECEIVER_EXPORTED);
+                            else registerReceiver(onDownloaded, f);
+                            downloadReceiverOn = true;
+                        }
+                        DownloadManager.Request req = new DownloadManager.Request(android.net.Uri.parse(url));
+                        req.setTitle("SAND — تحديث التطبيق");
+                        req.setDescription("تنزيل النسخة الجديدة");
+                        req.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
+                        req.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, "sand-pos-update.apk");
+                        DownloadManager dm = (DownloadManager) getSystemService(DOWNLOAD_SERVICE);
+                        if (dm != null) downloadId = dm.enqueue(req);
+                    } catch (Throwable t) {
+                        appendLog(JS_LOG, "install: " + t);
+                        try { Toast.makeText(MainActivity.this, "تعذّر التنزيل: " + t.getMessage(), Toast.LENGTH_LONG).show(); } catch (Throwable ignored) { }
                     }
-                    DownloadManager.Request req = new DownloadManager.Request(android.net.Uri.parse(url));
-                    req.setTitle("SAND — تحديث التطبيق");
-                    req.setDescription("تنزيل النسخة الجديدة");
-                    req.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
-                    req.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, "sand-pos-update.apk");
-                    DownloadManager dm = (DownloadManager) getSystemService(DOWNLOAD_SERVICE);
-                    if (dm != null) downloadId = dm.enqueue(req);
-                } catch (Throwable t) {
-                    android.widget.Toast.makeText(MainActivity.this, "تعذّر التنزيل: " + t.getMessage(), android.widget.Toast.LENGTH_LONG).show();
-                }
-            });
+                });
+            } catch (Throwable t) { appendLog(JS_LOG, "install(outer): " + t); }
         }
 
         @JavascriptInterface public String printers() {
@@ -348,57 +426,75 @@ public class MainActivity extends Activity {
 
         /** Asked for from the printer screen, never at launch. */
         @JavascriptInterface public void askBluetooth() {
-            runOnUiThread(() -> {
-                try {
-                    if (android.os.Build.VERSION.SDK_INT >= 31
-                            && checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED) {
-                        requestPermissions(new String[]{Manifest.permission.BLUETOOTH_CONNECT}, 8);
-                    }
-                } catch (Throwable ignored) { }
-            });
+            try {
+                runOnUiThread(() -> {
+                    try {
+                        if (android.os.Build.VERSION.SDK_INT >= 31
+                                && checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED) {
+                            requestPermissions(new String[]{Manifest.permission.BLUETOOTH_CONNECT}, 8);
+                        }
+                    } catch (Throwable t) { appendLog(JS_LOG, "askBluetooth: " + t); }
+                });
+            } catch (Throwable t) { appendLog(JS_LOG, "askBluetooth(outer): " + t); }
         }
 
         @JavascriptInterface public void printText(final String address, final String text, final String callback) {
-            if (address == null || address.isEmpty()) { printResult(callback, "no-printer"); return; }
-            new Thread(() -> {
-                String res;
-                try {
-                    byte[] body = ("\u001B@" + (text == null ? "" : text) + "\n\n\n").getBytes(java.nio.charset.Charset.forName("UTF-8"));
-                    res = Printer.print(MainActivity.this, address, body);
-                } catch (Throwable t) {
-                    res = "error: " + t.getMessage();
-                }
-                printResult(callback, res);
-            }).start();
+            printOnWorker(address, callback, () -> ("\u001B@" + (text == null ? "" : text) + "\n\n\n").getBytes(java.nio.charset.Charset.forName("UTF-8")));
         }
 
         @JavascriptInterface public void printRaw(final String address, final String base64, final String callback) {
-            if (address == null || address.isEmpty()) { printResult(callback, "no-printer"); return; }
-            new Thread(() -> {
-                String res;
-                try {
-                    byte[] body = android.util.Base64.decode(base64 == null ? "" : base64, android.util.Base64.DEFAULT);
-                    res = Printer.print(MainActivity.this, address, body);
-                } catch (Throwable t) {
-                    res = "error: " + t.getMessage();
-                }
-                printResult(callback, res);
-            }).start();
+            printOnWorker(address, callback, () -> android.util.Base64.decode(base64 == null ? "" : base64, android.util.Base64.DEFAULT));
+        }
+
+        /** Bluetooth work never runs on the UI thread, and never lets a failure escape the thread. */
+        private void printOnWorker(final String address, final String callback, final java.util.concurrent.Callable<byte[]> build) {
+            try {
+                if (address == null || address.isEmpty()) { printResult(callback, "no-printer"); return; }
+                Thread th = new Thread(() -> {
+                    String res;
+                    try {
+                        res = Printer.print(MainActivity.this, address, build.call());
+                    } catch (Throwable t) {
+                        res = "error: " + t.getMessage();
+                    }
+                    printResult(callback, res);
+                }, "sand-print");
+                th.setUncaughtExceptionHandler((t, e) -> {
+                    appendLog(JS_LOG, "print thread: " + e);
+                    printResult(callback, "error: " + e);
+                });
+                th.start();
+            } catch (Throwable t) {
+                appendLog(JS_LOG, "print(outer): " + t);
+                printResult(callback, "error: " + t);
+            }
         }
 
         private void printResult(final String cb, final String value) {
             if (cb == null || cb.isEmpty() || web == null) return;
-            runOnUiThread(() -> {
-                try { web.evaluateJavascript("window.SAND_PRINT_RESULT&&window.SAND_PRINT_RESULT(" + org.json.JSONObject.quote(value) + ")", null); }
-                catch (Throwable ignored) { }
-            });
+            try {
+                runOnUiThread(() -> {
+                    try {
+                        WebView w = web;
+                        if (w == null) return;
+                        w.evaluateJavascript("window.SAND_PRINT_RESULT&&window.SAND_PRINT_RESULT(" + org.json.JSONObject.quote(value) + ")", null);
+                    } catch (Throwable t) { appendLog(JS_LOG, "printResult: " + t); }
+                });
+            } catch (Throwable t) { appendLog(JS_LOG, "printResult(outer): " + t); }
         }
 
         @JavascriptInterface public void notify(final String title, final String body) {
-            runOnUiThread(() -> {
-                try { Notifications.alert(MainActivity.this, title == null ? "SAND" : title, body == null ? "" : body, 1); }
-                catch (Throwable ignored) { }
-            });
+            try {
+                runOnUiThread(() -> {
+                    try { Notifications.alert(MainActivity.this, title == null ? "SAND" : title, body == null ? "" : body, 1); }
+                    catch (Throwable t) { appendLog(JS_LOG, "notify: " + t); }
+                });
+            } catch (Throwable t) { appendLog(JS_LOG, "notify(outer): " + t); }
+        }
+
+        /** A page-level error: it does not end the process, but it explains a frozen screen later. */
+        @JavascriptInterface public void jsError(final String text) {
+            try { appendLog(JS_LOG, String.valueOf(text)); } catch (Throwable ignored) { }
         }
     }
 }

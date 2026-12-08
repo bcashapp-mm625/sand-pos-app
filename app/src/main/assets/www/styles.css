@@ -82,6 +82,16 @@ input,select{font-family:inherit;font-size:14px;color:var(--brown)}
 .paybtn:active{background:var(--gold2)}
 .empty{text-align:center;color:var(--muted);font-size:12.5px;padding:26px 10px}
 
+.cpextra{display:flex;gap:8px;margin:2px 0 6px}
+.cpchip{flex:1;font-size:11.5px;font-weight:700;color:var(--brown2);background:var(--card2);border:1px solid var(--line);border-radius:10px;padding:7px 8px}
+.cpchip:active{background:var(--goldsoft)}
+.cpdisc{display:flex;justify-content:space-between;font-size:11.5px;font-weight:700;color:var(--red);padding:2px 0 4px}
+.cpprofit{font-size:11px;color:var(--muted);margin:-4px 0 8px}
+.tag{display:inline-block;font-size:9.5px;font-weight:700;background:var(--goldsoft);border:1px solid var(--line2);color:var(--brown2);border-radius:999px;padding:1px 6px;margin-inline-start:4px}
+.tag.disc{background:#fbe6e0;border-color:#e8c3b9;color:var(--red)}
+.two{display:flex;gap:8px}
+.two .field{flex:1}
+
 /* nav */
 .nav{flex:none;display:flex;background:var(--card);border-top:1px solid var(--line);padding:6px 4px 8px}
 .nav button{flex:1;display:flex;flex-direction:column;align-items:center;gap:3px;font-size:10.5px;font-weight:600;color:var(--muted);padding:4px 0;border-radius:12px}
@@ -168,7 +178,7 @@ input[type=checkbox]{accent-color:var(--gold);width:22px;height:22px}
 .qval{min-width:18px;text-align:center;font-weight:800}
 .printarea{display:none}
 .printarea.on{display:block;position:fixed;inset:0;background:#fff;color:#000;z-index:9999;overflow:auto;padding:8mm}
-.lbl{display:inline-flex;flex-direction:column;justify-content:space-between;width:50mm;height:30mm;box-sizing:border-box;padding:2mm;border:1px dashed #c9c9c9;margin:0 2mm 2mm 0;vertical-align:top;background:#fff;color:#000;page-break-inside:avoid}
+.lblcard{display:inline-flex;flex-direction:column;justify-content:space-between;width:50mm;height:30mm;box-sizing:border-box;padding:2mm;border:1px dashed #c9c9c9;margin:0 2mm 2mm 0;vertical-align:top;background:#fff;color:#000;page-break-inside:avoid}
 .lbl-shop{font-size:7.5pt;font-weight:700;color:#333}
 .lbl-name{font-size:9pt;font-weight:800;line-height:1.15}
 .lbl-price{font-size:11pt;font-weight:800}

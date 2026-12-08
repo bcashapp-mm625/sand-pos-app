@@ -2,7 +2,15 @@
    APP_VERSION must match android/app/build.gradle.kts versionName.
    Screens: sale, products, purchases, suppliers, customers, credit, invoices, reports, more.
    All data local (SQLite in IndexedDB). Features gated through Plan.on(flag). */
-const APP_VERSION='0.15.1';
+/* Page-level failures never reach the shell on their own; record them so a frozen screen has a reason. */
+window.addEventListener('error', e => {
+  try { if(window.SandNative && window.SandNative.jsError) window.SandNative.jsError('error: ' + (e.message||'') + ' @' + (e.lineno||0) + ':' + (e.colno||0) + ' ' + (e.filename||'')); } catch(x){}
+});
+window.addEventListener('unhandledrejection', e => {
+  try { const r = e.reason; if(window.SandNative && window.SandNative.jsError) window.SandNative.jsError('promise: ' + ((r && (r.stack||r.message)) || r)); } catch(x){}
+});
+
+const APP_VERSION='0.16.0';
 
 /* Any JavaScript failure is shown on screen instead of leaving a blank page. */
 function sandFatal(msg){
@@ -14,7 +22,7 @@ function sandFatal(msg){
 }
 window.addEventListener('error', e => sandFatal((e.message||'') + ' — ' + String(e.filename||'').split('/').pop() + ':' + (e.lineno||'')));
 window.addEventListener('unhandledrejection', e => sandFatal(String((e.reason && e.reason.message) || e.reason || '')));
-const S = { tab:'sale', cart:[], cat:'all', q:'', form:null, invoiceId:null, lastInvoice:null, payOpen:false, method:'cash', invSub:'products', pform:null, sform:null, purchaseId:null, finSub:'invoices', creditId:'', payNow:'', customerId:null, custForm:null, payCustomer:null, rep:'today', labelQty:{}, printMode:null };
+const S = { tab:'sale', cart:[], cat:'all', q:'', form:null, invoiceId:null, lastInvoice:null, payOpen:false, method:'cash', invSub:'products', pform:null, sform:null, purchaseId:null, finSub:'invoices', creditId:'', payNow:'', customerId:null, custForm:null, payCustomer:null, rep:'today', labelQty:{}, printMode:null, disc:0, edit:null };
 const $ = s => document.querySelector(s);
 const esc = s => String(s==null?'':s).replace(/[&<>"']/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const fmt = n => (Math.round((Number(n)||0)*100)/100).toFixed(2);
@@ -33,7 +41,12 @@ function toast(msg){ let t=document.querySelector('.toast'); if(!t){ t=document.
 /* ---------- data helpers ---------- */
 function products(){ return DB.all('SELECT * FROM products ORDER BY name'); }
 function categories(){ return DB.all('SELECT * FROM categories ORDER BY sort'); }
-function cartTotal(){ return S.cart.reduce((s,i)=>s+i.qty*i.price,0); }
+const round2 = n => Math.round((Number(n)||0)*100)/100;
+const lineGross = i => round2(i.qty*i.price);
+const lineNet = i => Math.max(0, round2(i.qty*i.price - (Number(i.disc)||0)));
+function cartSub(){ return round2(S.cart.reduce((s,i)=>s+lineNet(i),0)); }
+function cartTotal(){ return Math.max(0, round2(cartSub() - (Number(S.disc)||0))); }
+function cartProfit(){ return round2(S.cart.reduce((s,i)=>s + lineNet(i) - i.qty*(Number(i.cost)||0), 0) - (Number(S.disc)||0)); }
 function cartCount(){ return S.cart.reduce((s,i)=>s+i.qty,0); }
 
 /* ---------- sale ---------- */
@@ -74,15 +87,21 @@ function saleHTML(){
 }
 
 function cartHTML(){
-  const lines = S.cart.map(i=>`<div class="cline">
-      <div class="cname">${esc(i.name)}</div>
-      <div class="qty"><button data-act="dec" data-id="${i.product_id}">−</button><span>${i.qty}</span><button data-act="inc" data-id="${i.product_id}">+</button></div>
-      <div class="cline-total">${fmt(i.qty*i.price)}</div>
+  const lines = S.cart.map((i,ix)=>`<div class="cline">
+      <div class="cname" data-act="editline" data-id="${ix}">${esc(i.name)}${i.is_service?' <span class="tag">خدمة</span>':''}${Number(i.disc)>0?` <span class="tag disc">−${fmt(i.disc)}</span>`:''}</div>
+      <div class="qty"><button data-act="dec" data-id="${ix}">−</button><span>${i.qty}</span><button data-act="inc" data-id="${ix}">+</button></div>
+      <div class="cline-total">${fmt(lineNet(i))}</div>
     </div>`).join('');
   return `<div class="bottombar"><div class="cartpanel">
     <div class="cp-head"><div class="cp-title">الفاتورة الحالية</div><div class="cp-count">${cartCount()} أصناف</div><button class="cp-hold" data-act="hold">تعليق مؤقت</button></div>
     <div class="cp-lines">${lines}</div>
+    <div class="cpextra">
+      <button class="cpchip" data-act="editinv">خصم الفاتورة${Number(S.disc)>0?' −'+fmt(S.disc):''}</button>
+      <button class="cpchip" data-act="addsvc">إضافة خدمة</button>
+    </div>
+    ${Number(S.disc)>0?`<div class="cpdisc"><span>الخصم</span><span>−${fmt(S.disc)} ${cur()}</span></div>`:''}
     <div class="cp-total"><div class="lbl">الإجمالي</div><div class="val">${fmt(cartTotal())}</div><span class="cur">${cur()}</span></div>
+    <div class="cpprofit">الربح المتوقع ${fmt(cartProfit())} ${cur()}</div>
     <button class="paybtn" data-act="pay">تحصيل ${fmt(cartTotal())}</button>
   </div></div>`;
 }
@@ -90,19 +109,51 @@ function cartHTML(){
 function addToCart(id){
   const p = DB.one('SELECT * FROM products WHERE id=?',[id]); if(!p) return;
   const line = S.cart.find(l=>l.product_id===id);
-  if(line){ line.qty++; } else { S.cart.push({ product_id:id, name:p.name, unit:p.unit, price:Number(p.price), cost:Number(p.cost), qty:1 }); }
+  if(line){ line.qty++; } else { S.cart.push({ product_id:id, name:p.name, unit:p.unit, price:Number(p.price), cost:Number(p.cost), qty:1, disc:0, is_service:0 }); }
   render();
 }
-function changeQty(id, d){
-  const line = S.cart.find(l=>l.product_id===id); if(!line) return;
-  line.qty += d;
-  if(line.qty<=0) S.cart = S.cart.filter(l=>l.product_id!==id);
+function changeQty(ix, d){
+  const line = S.cart[Number(ix)]; if(!line) return;
+  line.qty = Math.round((Number(line.qty)+d)*1000)/1000;
+  if(line.qty<=0) S.cart.splice(Number(ix), 1);
   render();
 }
 
 function openPay(){ if(!S.cart.length){ toast('الفاتورة فاضية'); return; } S.payOpen=true; renderSheet(); }
+function editSheetHTML(){
+  const e = S.edit;
+  const back = `<button class="btn" style="width:100%;justify-content:center;margin-top:8px" data-act="closesheet">رجوع</button>`;
+  if(e.kind==='line'){
+    const i = S.cart[e.ix]; if(!i) return '';
+    return `<div class="sheet"><h3>تعديل السطر</h3>
+      <div class="muted" style="margin-bottom:10px">${esc(i.name)}</div>
+      <div class="two"><div class="field"><label>الكمية</label><input id="ed_qty" type="number" inputmode="decimal" value="${i.qty}"></div>
+      <div class="field"><label>السعر</label><input id="ed_price" type="number" inputmode="decimal" value="${i.price}"></div></div>
+      <div class="field"><label>خصم على السطر (${cur()})</label><input id="ed_disc" type="number" inputmode="decimal" value="${Number(i.disc)||0}"></div>
+      <button class="paybtn" data-act="saveline" data-id="${e.ix}">حفظ</button>
+      <button class="btn" style="width:100%;justify-content:center;margin-top:8px" data-act="delline" data-id="${e.ix}">حذف السطر</button>
+      ${back}</div>`;
+  }
+  if(e.kind==='svc'){
+    return `<div class="sheet"><h3>إضافة خدمة</h3>
+      <div class="muted" style="margin-bottom:10px">توصيل أو تركيب أو صيانة — تُحسب في الإجمالي والتقارير ولا تمس المخزون.</div>
+      <div class="field"><label>الوصف</label><input id="sv_name" placeholder="توصيل"></div>
+      <div class="field"><label>المبلغ (${cur()})</label><input id="sv_price" type="number" inputmode="decimal" placeholder="0"></div>
+      <button class="paybtn" data-act="savesvc">إضافة للفاتورة</button>
+      ${back}</div>`;
+  }
+  if(e.kind==='inv'){
+    return `<div class="sheet"><h3>خصم على الفاتورة</h3>
+      <div class="field"><label>المبلغ (${cur()})</label><input id="iv_disc" type="number" inputmode="decimal" value="${Number(S.disc)||0}"></div>
+      <button class="paybtn" data-act="saveinv">حفظ</button>
+      ${back}</div>`;
+  }
+  return '';
+}
+
 function renderSheet(){
   const el = $('#sheet');
+  if(S.edit){ el.hidden=false; el.innerHTML = editSheetHTML(); return; }
   if(!S.payOpen){ el.hidden=true; el.innerHTML=''; return; }
   el.hidden=false;
   el.innerHTML = `<div class="sheet">
@@ -120,6 +171,7 @@ function renderSheet(){
 
 function doPay(){
   const total = cartTotal();
+  const invDisc = Number(S.disc) || 0;
   const num = Number(DB.setting('invoice_seq','1'));
   const id = DB.uuid(), at = DB.now();
   let method = S.method, paid = total, status = 'paid', customerId = '', due = 0;
@@ -130,13 +182,15 @@ function doPay(){
     due = Math.round((total - paid)*100)/100;
     status = due<=0 ? 'paid' : (paid>0 ? 'partial' : 'credit');
   }
-  DB.run('INSERT INTO invoices(id,number,kind,customer_id,total,paid,pay_method,status,due,created_at,device) VALUES(?,?,?,?,?,?,?,?,?,?,?)',
-    [id, num, 'sale', customerId, total, paid, method, status, due, at, DB.deviceId()]);
+  DB.run('INSERT INTO invoices(id,number,kind,customer_id,total,paid,pay_method,status,due,discount,created_at,device) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',
+    [id, num, 'sale', customerId, total, paid, method, status, due, invDisc, at, DB.deviceId()]);
   S.cart.forEach(i=>{
-    DB.run('INSERT INTO invoice_items(id,invoice_id,product_id,name,qty,price,cost,total) VALUES(?,?,?,?,?,?,?,?)',
-      [DB.uuid(), id, i.product_id, i.name, i.qty, i.price, i.cost, i.qty*i.price]);
-    DB.run('UPDATE products SET stock=stock-?, updated_at=? WHERE id=?', [i.qty, at, i.product_id]);
-    DB.logChange('product', i.product_id, 'stock_out', { qty:i.qty, invoice:num });
+    DB.run('INSERT INTO invoice_items(id,invoice_id,product_id,name,qty,price,cost,total,disc,is_service) VALUES(?,?,?,?,?,?,?,?,?,?)',
+      [DB.uuid(), id, i.product_id||'', i.name, i.qty, i.price, i.cost, lineNet(i), Number(i.disc)||0, i.is_service?1:0]);
+    if(i.product_id && !i.is_service){
+      DB.run('UPDATE products SET stock=stock-?, updated_at=? WHERE id=?', [i.qty, at, i.product_id]);
+      DB.logChange('product', i.product_id, 'stock_out', { qty:i.qty, invoice:num });
+    }
   });
   DB.setSetting('invoice_seq', num+1);
   if(customerId && due>0){
@@ -144,7 +198,7 @@ function doPay(){
     DB.logChange('customer', customerId, 'credit_charge', { invoice:num, amount:due });
   }
   DB.logChange('invoice', id, 'create', { number:num, total, method, status, due });
-  S.cart = []; S.payOpen = false; S.lastInvoice = id; S.tab='receipt';
+  S.cart = []; S.payOpen = false; S.disc = 0; S.edit = null; S.lastInvoice = id; S.tab='receipt';
   render();
 }
 
@@ -164,6 +218,7 @@ function receiptHTML(){
       <div class="r-sub">فاتورة رقم ${inv.number}</div>
       ${items.map(it=>`<div class="r-line"><span>${it.qty} × ${esc(it.name)}</span><span>${fmt(it.total)}</span></div>`).join('')}
       <div class="r-sep"></div>
+      ${Number(inv.discount)>0?`<div class="r-line" style="color:var(--red)"><span>الخصم</span><span>−${fmt(inv.discount)} ${cur()}</span></div>`:''}
       <div class="r-tot"><span>الإجمالي</span><span>${fmt(inv.total)} ${cur()}</span></div>
       <div class="r-line" style="color:#846c4c"><span>${METHODS[inv.pay_method]||''}</span><span>${inv.status==='paid'?'مدفوع':(Number(inv.paid)>0?'مدفوع '+fmt(inv.paid):'غير مدفوع')}</span></div>
       ${Number(inv.due)>0?`<div class="r-line" style="color:var(--red)"><span>الباقي على الحساب</span><span>${fmt(inv.due)} ${cur()}</span></div>`:''}
@@ -521,7 +576,7 @@ function labelSheetHTML(){
   prods.forEach(pr=>{
     const n = Number(S.labelQty[pr.id])||0;
     for(let i=0;i<n;i++){
-      cards.push(`<div class="lbl">
+      cards.push(`<div class="lblcard">
         <div class="lbl-shop">${esc(shop)}</div>
         <div class="lbl-name">${esc(pr.name)}</div>
         <div class="lbl-price">${fmt(pr.price)} <span class="lbl-cur">${cur()}</span></div>
@@ -554,6 +609,7 @@ function receiptPrintHTML(inv){
     <div class="rcp-sep"></div>
     ${items.map(it=>`<div class="rcp-line"><span>${esc(it.name)}</span><span>${fmt(it.total)}</span></div><div class="rcp-line rcp-q"><span>${it.qty} × ${fmt(it.price)}</span><span></span></div>`).join('')}
     <div class="rcp-sep"></div>
+    ${Number(inv.discount)>0?`<div class="rcp-line"><span>الخصم</span><span>${fmt(inv.discount)} ${cur()}</span></div>`:''}
     <div class="rcp-line rcp-tot"><span>الإجمالي</span><span>${fmt(inv.total)} ${cur()}</span></div>
     ${Number(inv.due)>0?`<div class="rcp-line"><span>الباقي</span><span>${fmt(inv.due)} ${cur()}</span></div>`:''}
     ${cust?`<div class="rcp-line"><span>العميل</span><span>${esc(cust.name)}</span></div>`:''}
@@ -714,6 +770,7 @@ async function receiptCanvas(inv){
     fitTo(ctx, value, HALF, bold); drawRTL(ctx, value, PAD, y);
     y += Math.round(size * 1.6) + 2;
   };
+  if(Number(inv.discount) > 0) row('الخصم', '−' + fmt(inv.discount) + ' ' + cur(), 14, false);
   row('الإجمالي', fmt(inv.total) + ' ' + cur(), 18, true);
   if(Number(inv.due) > 0) row('الباقي', fmt(inv.due) + ' ' + cur(), 16, true);
   if(cust) row('العميل', cust.name, 14, false);
@@ -1030,7 +1087,30 @@ document.addEventListener('click', e=>{
     case 'pay': openPay(); break;
     case 'method': S.method=id; renderSheet(); break;
     case 'confirmpay': doPay(); break;
-    case 'closesheet': S.payOpen=false; renderSheet(); break;
+    case 'closesheet': S.payOpen=false; S.edit=null; renderSheet(); break;
+    case 'editline': S.edit={kind:'line', ix:Number(id)}; renderSheet(); break;
+    case 'addsvc': S.edit={kind:'svc'}; renderSheet(); break;
+    case 'editinv': S.edit={kind:'inv'}; renderSheet(); break;
+    case 'saveline': {
+      const i = S.cart[Number(id)]; if(!i) break;
+      const q = Number(($('#ed_qty')||{}).value), pr = Number(($('#ed_price')||{}).value), dc = Number(($('#ed_disc')||{}).value);
+      if(q>0) i.qty = q;
+      if(pr>=0) i.price = pr;
+      i.disc = Math.max(0, Math.min(round2(q*i.price), Number(dc)||0));
+      S.edit = null; render();
+      break; }
+    case 'delline': S.cart.splice(Number(id),1); S.edit=null; render(); break;
+    case 'savesvc': {
+      const nm = (($('#sv_name')||{}).value||'').trim() || 'خدمة';
+      const pv = Number(($('#sv_price')||{}).value) || 0;
+      S.cart.push({ product_id:'', name:nm, unit:'', price:pv, cost:0, qty:1, disc:0, is_service:1 });
+      S.edit = null; render();
+      break; }
+    case 'saveinv': {
+      const v = Number(($('#iv_disc')||{}).value) || 0;
+      S.disc = Math.max(0, Math.min(cartSub(), round2(v)));
+      S.edit = null; render();
+      break; }
     case 'newsale': S.tab='sale'; S.q=''; render(); break;
     case 'hold': toast('تعليق الفواتير يأتي في الخطوة التالية'); break;
     case 'voice': toast('البيع بالصوت يأتي في الخطوة التالية'); break;

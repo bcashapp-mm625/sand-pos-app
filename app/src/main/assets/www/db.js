@@ -34,10 +34,10 @@ const DB = (function(){
     created_at TEXT, updated_at TEXT);
   CREATE TABLE IF NOT EXISTS customers(id TEXT PRIMARY KEY, name TEXT, phone TEXT, balance REAL DEFAULT 0, note TEXT, created_at TEXT);
   CREATE TABLE IF NOT EXISTS invoices(id TEXT PRIMARY KEY, number INTEGER, kind TEXT DEFAULT 'sale', customer_id TEXT,
-    total REAL DEFAULT 0, paid REAL DEFAULT 0, pay_method TEXT, status TEXT DEFAULT 'paid',
+    total REAL DEFAULT 0, paid REAL DEFAULT 0, pay_method TEXT, status TEXT DEFAULT 'paid', discount REAL DEFAULT 0,
     note TEXT, created_at TEXT, device TEXT);
   CREATE TABLE IF NOT EXISTS invoice_items(id TEXT PRIMARY KEY, invoice_id TEXT, product_id TEXT, name TEXT,
-    qty REAL, price REAL, cost REAL, total REAL);
+    qty REAL, price REAL, cost REAL, total REAL, disc REAL DEFAULT 0, is_service INTEGER DEFAULT 0);
   CREATE TABLE IF NOT EXISTS customer_payments(id TEXT PRIMARY KEY, customer_id TEXT, amount REAL DEFAULT 0,
     note TEXT, created_at TEXT, device TEXT);
   CREATE TABLE IF NOT EXISTS suppliers(id TEXT PRIMARY KEY, name TEXT, phone TEXT, note TEXT, balance REAL DEFAULT 0, created_at TEXT);
@@ -105,6 +105,9 @@ const DB = (function(){
     ensureColumn('customers','note','TEXT');
     ensureColumn('customers','created_at','TEXT');
     ensureColumn('invoices','due','REAL DEFAULT 0');
+    ensureColumn('invoices','discount','REAL DEFAULT 0');
+    ensureColumn('invoice_items','disc','REAL DEFAULT 0');
+    ensureColumn('invoice_items','is_service','INTEGER DEFAULT 0');
     const seeded = one('SELECT COUNT(*) c FROM products');
     if(!bytes || !seeded || !seeded.c){ seed(); }
     else { const cc = one('SELECT COUNT(*) c FROM customers'); if(!cc || !cc.c) seedCustomers(); }
