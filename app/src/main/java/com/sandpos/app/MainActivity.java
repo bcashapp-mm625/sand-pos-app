@@ -256,6 +256,44 @@ public class MainActivity extends Activity {
         @JavascriptInterface public String version() { return BuildConfig.VERSION_NAME; }
         @JavascriptInterface public int versionCode() { return BuildConfig.VERSION_CODE; }
 
+        @JavascriptInterface public String printers() {
+            try { return Printer.list(MainActivity.this); } catch (Throwable t) { return "[]"; }
+        }
+
+        /** Asked for from the printer screen, never at launch. */
+        @JavascriptInterface public void askBluetooth() {
+            runOnUiThread(() -> {
+                try {
+                    if (android.os.Build.VERSION.SDK_INT >= 31
+                            && checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED) {
+                        requestPermissions(new String[]{Manifest.permission.BLUETOOTH_CONNECT}, 8);
+                    }
+                } catch (Throwable ignored) { }
+            });
+        }
+
+        @JavascriptInterface public void printText(final String address, final String text, final String callback) {
+            if (address == null || address.isEmpty()) { printResult(callback, "no-printer"); return; }
+            new Thread(() -> {
+                String res;
+                try {
+                    byte[] body = ("\u001B@" + (text == null ? "" : text) + "\n\n\n").getBytes(java.nio.charset.Charset.forName("UTF-8"));
+                    res = Printer.print(MainActivity.this, address, body);
+                } catch (Throwable t) {
+                    res = "error: " + t.getMessage();
+                }
+                printResult(callback, res);
+            }).start();
+        }
+
+        private void printResult(final String cb, final String value) {
+            if (cb == null || cb.isEmpty() || web == null) return;
+            runOnUiThread(() -> {
+                try { web.evaluateJavascript("window.SAND_PRINT_RESULT&&window.SAND_PRINT_RESULT(" + org.json.JSONObject.quote(value) + ")", null); }
+                catch (Throwable ignored) { }
+            });
+        }
+
         @JavascriptInterface public void notify(final String title, final String body) {
             runOnUiThread(() -> {
                 try { Notifications.alert(MainActivity.this, title == null ? "SAND" : title, body == null ? "" : body, 1); }

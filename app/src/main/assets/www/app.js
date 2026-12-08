@@ -2,7 +2,7 @@
    APP_VERSION must match android/app/build.gradle.kts versionName.
    Screens: sale, products, purchases, suppliers, customers, credit, invoices, reports, more.
    All data local (SQLite in IndexedDB). Features gated through Plan.on(flag). */
-const APP_VERSION='0.10.0';
+const APP_VERSION='0.11.0';
 
 /* Any JavaScript failure is shown on screen instead of leaving a blank page. */
 function sandFatal(msg){
@@ -574,6 +574,7 @@ function printInvoice(){
 /* ---------- thermal printer picker ---------- */
 function printersHTML(){
   let list = [];
+  try { if(window.SandNative && window.SandNative.askBluetooth && !S._btAsked){ S._btAsked = true; window.SandNative.askBluetooth(); } } catch(e) {}
   try { list = JSON.parse((window.SandNative && window.SandNative.printers) ? window.SandNative.printers() : '[]'); } catch(e) { list = []; }
   const saved = DB.setting('printer_address','');
   const rows = list.map(d=>`<div class="row" data-act="pickprinter" data-id="${esc(d.address)}" data-name="${esc(d.name)}">
@@ -586,6 +587,7 @@ function printersHTML(){
     <div class="card" style="padding:2px 14px;margin-top:10px">${rows || `<div class="empty">لا طابعات مقترنة</div>`}</div>
     ${saved?`<button class="btn" style="width:100%;justify-content:center;margin-top:10px" data-act="unpickprinter">إلغاء اختيار الطابعة</button>`:''}
     <button class="btn gold" style="width:100%;justify-content:center;margin-top:10px" data-act="testprint">طباعة تجريبية</button>
+    <button class="btn" style="width:100%;justify-content:center;margin-top:8px" data-act="printers">تحديث القائمة</button>
   </div>`;
 }
 
