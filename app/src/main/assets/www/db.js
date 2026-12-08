@@ -130,6 +130,8 @@ const DB = (function(){
     ensureColumn('invoice_items','disc','REAL DEFAULT 0');
     ensureColumn('invoice_items','is_service','INTEGER DEFAULT 0');
     ensureColumn('purchases','kind',"TEXT DEFAULT 'sale'");
+    ensureColumn('invoices','tax','REAL DEFAULT 0');
+    ensureColumn('invoice_returns','tax','REAL DEFAULT 0');
     const seeded = one('SELECT COUNT(*) c FROM products');
     if(!bytes || !seeded || !seeded.c){ seed(); }
     else { const cc = one('SELECT COUNT(*) c FROM customers'); if(!cc || !cc.c) seedCustomers(); }

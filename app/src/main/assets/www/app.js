@@ -10,7 +10,7 @@ window.addEventListener('unhandledrejection', e => {
   try { const r = e.reason; if(window.SandNative && window.SandNative.jsError) window.SandNative.jsError('promise: ' + ((r && (r.stack||r.message)) || r)); } catch(x){}
 });
 
-const APP_VERSION='0.26.0';
+const APP_VERSION='0.27.0';
 
 /* Any JavaScript failure is shown on screen instead of leaving a blank page. */
 function sandFatal(msg){
@@ -22,12 +22,16 @@ function sandFatal(msg){
 }
 window.addEventListener('error', e => sandFatal((e.message||'') + ' — ' + String(e.filename||'').split('/').pop() + ':' + (e.lineno||'')));
 window.addEventListener('unhandledrejection', e => sandFatal(String((e.reason && e.reason.message) || e.reason || '')));
-const S = { tab:'sale', cart:[], cat:'all', q:'', form:null, invoiceId:null, lastInvoice:null, payOpen:false, method:'cash', invSub:'products', pform:null, sform:null, purchaseId:null, finSub:'invoices', creditId:'', payNow:'', customerId:null, custForm:null, payCustomer:null, rep:'today', labelQty:{}, printMode:null, disc:0, edit:null, ret:null, expForm:null, editInv:null, owner:false, pin:null, acc:null, accId:null, wh:null, whId:null, incForm:null, quoteId:null, poId:null };
+const S = { tab:'sale', cart:[], cat:'all', q:'', form:null, invoiceId:null, lastInvoice:null, payOpen:false, method:'cash', invSub:'products', pform:null, sform:null, purchaseId:null, finSub:'invoices', creditId:'', payNow:'', customerId:null, custForm:null, payCustomer:null, rep:'today', labelQty:{}, printMode:null, disc:0, edit:null, ret:null, expForm:null, editInv:null, owner:false, pin:null, acc:null, accId:null, wh:null, whId:null, incForm:null, quoteId:null, poId:null, tax:false };
 const $ = s => document.querySelector(s);
 const esc = s => String(s==null?'':s).replace(/[&<>"']/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const fmt = n => (Math.round((Number(n)||0)*100)/100).toFixed(2);
 const money = n => { const v = Number(n)||0; return v<0 ? `<span class="amt" dir="ltr">−${fmt(Math.abs(v))}</span><span class="cur">ج.م</span>` : `<span class="amt">${fmt(v)}</span><span class="cur">ج.م</span>`; };
 const cur = () => DB.setting('currency','ج.م');
+function taxRate(){ return Number(DB.setting('tax_rate','0')) || 0; }
+function cartTax(){ return round2(cartTotal() * taxRate() / 100); }
+function cartGrand(){ return round2(cartTotal() + cartTax()); }
+function invRate(inv){ const t = Number(inv && inv.tax || 0), g = Number(inv && inv.total || 0); return (t>0 && g>t) ? t/(g-t) : 0; }
 const dt = iso => { const d=new Date(iso); const p=n=>String(n).padStart(2,'0'); return `<span dir="ltr" style="unicode-bidi:isolate">${p(d.getDate())}/${p(d.getMonth()+1)} ${p(d.getHours())}:${p(d.getMinutes())}</span>`; };
 const INCOME_CATS = ['توصيل','خدمة','بيع أصول','أخرى'];
 const METHODS = { cash:'نقدي', card:'بطاقة', wallet:'محفظة', bank:'بنك', credit:'آجل' };
@@ -156,9 +160,10 @@ function cartHTML(){
       <button class="cpchip" data-act="savequote">عرض سعر</button>
     </div>
     ${Number(S.disc)>0?`<div class="cpdisc"><span>الخصم</span><span>−${fmt(S.disc)} ${cur()}</span></div>`:''}
-    <div class="cp-total"><div class="lbl">الإجمالي</div><div class="val">${fmt(cartTotal())}</div><span class="cur">${cur()}</span></div>
+    ${taxRate()>0?`<div class="cpdisc"><span>الضريبة ${taxRate()}%</span><span>${fmt(cartTax())} ${cur()}</span></div>`:''}
+    <div class="cp-total"><div class="lbl">الإجمالي</div><div class="val">${fmt(cartGrand())}</div><span class="cur">${cur()}</span></div>
     ${hideProfit()?'':`<div class="cpprofit">الربح المتوقع ${fmt(cartProfit())} ${cur()}</div>`}
-    <button class="paybtn" data-act="pay">تحصيل ${fmt(cartTotal())}</button>
+    <button class="paybtn" data-act="pay">تحصيل ${fmt(cartGrand())}</button>
   </div></div>`;
 }
 
@@ -512,10 +517,15 @@ function saveAccTransfer(){
 
 function renderSheet(){
   const el = $('#sheet');
-  if(S.edit || S.payOpen || S.pin || S.acc || S.wh){ const t=document.querySelector('.toast'); if(t){ clearTimeout(t._h); t.classList.remove('on'); } }
+  if(S.edit || S.payOpen || S.pin || S.acc || S.wh || S.tax){ const t=document.querySelector('.toast'); if(t){ clearTimeout(t._h); t.classList.remove('on'); } }
   if(S.pin){ el.hidden=false; el.innerHTML=pinScreenHTML(); return; }
   if(S.acc){ el.hidden=false; el.innerHTML=accSheetHTML(); return; }
   if(S.wh){ el.hidden=false; el.innerHTML=whSheetHTML(); return; }
+  if(S.tax){ el.hidden=false; el.innerHTML=`<div class="sheet"><h3>الضريبة</h3>
+    <div class="field"><label>النسبة %</label><input id="tx_rate" type="number" inputmode="decimal" value="${taxRate()}"></div>
+    <div class="muted" style="margin-bottom:10px">٠ يعني مفيش ضريبة. النسبة بتتحسب على الفاتورة بعد الخصم، والفواتير القديمة بتفضل بنسبتها.</div>
+    <button class="paybtn" data-act="savetax">حفظ</button>
+    <button class="btn" style="width:100%;justify-content:center;margin-top:8px" data-act="closesheet">رجوع</button></div>`; return; }
   if(S.edit){ el.hidden=false; el.innerHTML = editSheetHTML(); return; }
   if(!S.payOpen){ el.hidden=true; el.innerHTML=''; return; }
   el.hidden=false;
@@ -533,7 +543,9 @@ function renderSheet(){
 }
 
 function doPay(){
-  const total = cartTotal();
+  const sub = cartTotal();
+  const tax = round2(sub * taxRate() / 100);
+  const total = round2(sub + tax);
   const invDisc = Number(S.disc) || 0;
   const num = Number(DB.setting('invoice_seq','1'));
   const id = DB.uuid(), at = DB.now();
@@ -545,8 +557,8 @@ function doPay(){
     due = Math.round((total - paid)*100)/100;
     status = due<=0 ? 'paid' : (paid>0 ? 'partial' : 'credit');
   }
-  DB.run('INSERT INTO invoices(id,number,kind,customer_id,total,paid,pay_method,status,due,discount,created_at,device) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',
-    [id, num, 'sale', customerId, total, paid, method, status, due, invDisc, at, DB.deviceId()]);
+  DB.run('INSERT INTO invoices(id,number,kind,customer_id,total,paid,pay_method,status,due,discount,tax,created_at,device) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)',
+    [id, num, 'sale', customerId, total, paid, method, status, due, invDisc, tax, at, DB.deviceId()]);
   S.cart.forEach(i=>{
     DB.run('INSERT INTO invoice_items(id,invoice_id,product_id,name,qty,price,cost,total,disc,is_service) VALUES(?,?,?,?,?,?,?,?,?,?)',
       [DB.uuid(), id, i.product_id||'', i.name, i.qty, i.price, i.cost, lineNet(i), Number(i.disc)||0, i.is_service?1:0]);
@@ -583,6 +595,8 @@ function receiptHTML(){
       ${items.map(it=>`<div class="r-line"><span>${it.qty} × ${esc(it.name)}</span><span>${fmt(it.total)}</span></div>`).join('')}
       <div class="r-sep"></div>
       ${Number(inv.discount)>0?`<div class="r-line" style="color:var(--red)"><span>الخصم</span><span>−${fmt(inv.discount)} ${cur()}</span></div>`:''}
+      ${Number(inv.tax)>0?`<div class="r-line"><span>المجموع قبل الضريبة</span><span>${fmt(round2(Number(inv.total)-Number(inv.tax)))} ${cur()}</span></div>
+      <div class="r-line"><span>الضريبة</span><span>${fmt(inv.tax)} ${cur()}</span></div>`:''}
       <div class="r-tot"><span>الإجمالي</span><span>${fmt(inv.total)} ${cur()}</span></div>
       <div class="r-line" style="color:#846c4c"><span>${METHODS[inv.pay_method]||''}</span><span>${inv.status==='paid'?'مدفوع':(Number(inv.paid)>0?'مدفوع '+fmt(inv.paid):'غير مدفوع')}</span></div>
       ${Number(inv.due)>0?`<div class="r-line" style="color:var(--red)"><span>الباقي على الحساب</span><span>${fmt(inv.due)} ${cur()}</span></div>`:''}
@@ -898,11 +912,14 @@ function doReturn(){
   const inv = DB.one('SELECT * FROM invoices WHERE id=?', [S.ret.invoiceId]); if(!inv) return;
   const picked = retLines().map(l => ({ l, q: Number(S.ret.qty[l.name]) || 0 })).filter(x => x.q > 0);
   if(!picked.length){ toast('اختر كمية للإرجاع'); return; }
-  const total = round2(picked.reduce((s2,x) => s2 + x.q * Number(x.l.price), 0));
+  const netTotal = round2(picked.reduce((s2,x) => s2 + x.q * Number(x.l.price), 0));
+  const rRate = invRate(inv);
+  const rTax = rRate > 0 ? round2(netTotal * rRate) : 0;
+  const total = round2(netTotal + rTax);
   const num = Number(DB.setting('return_seq','1'));
   const id = DB.uuid(), at = DB.now();
-  DB.run('INSERT INTO invoice_returns(id,invoice_id,number,total,method,note,created_at,device) VALUES(?,?,?,?,?,?,?,?)',
-    [id, inv.id, num, total, S.ret.method, S.ret.note || '', at, DB.deviceId()]);
+  DB.run('INSERT INTO invoice_returns(id,invoice_id,number,total,method,note,created_at,device,tax) VALUES(?,?,?,?,?,?,?,?,?)',
+    [id, inv.id, num, total, S.ret.method, S.ret.note || '', at, DB.deviceId(), rTax]);
   picked.forEach(({ l, q }) => {
     DB.run('INSERT INTO return_items(id,return_id,product_id,name,qty,price,cost,total) VALUES(?,?,?,?,?,?,?,?)',
       [DB.uuid(), id, l.product_id || '', l.name, q, l.price, l.cost, round2(q * Number(l.price))]);
@@ -995,11 +1012,14 @@ function saveInvoiceEdit(){
     }
     DB.run('UPDATE invoice_items SET qty=?, price=?, total=? WHERE id=?', [q, pr, round2(q*pr - Number(it.disc||0)), it.id]);
   });
-  const total = editNewTotal();
+  const subNew = editNewTotal();
+  const rate = invRate(inv);
+  const taxNew = rate > 0 ? round2(subNew * rate) : 0;
+  const total = round2(subNew + taxNew);
   const paid = Math.min(Number(inv.paid || 0), total);
   const due = Math.max(0, round2(total - paid));
   const status = due <= 0 ? 'paid' : (paid > 0 ? 'partial' : 'credit');
-  DB.run('UPDATE invoices SET total=?, paid=?, due=?, status=? WHERE id=?', [total, paid, due, status, inv.id]);
+  DB.run('UPDATE invoices SET total=?, paid=?, due=?, status=?, tax=? WHERE id=?', [total, paid, due, status, taxNew, inv.id]);
   if(inv.customer_id){
     const delta = round2(due - oldDue);
     if(delta !== 0) DB.run('UPDATE customers SET balance=balance+? WHERE id=?', [delta, inv.customer_id]);
@@ -1036,6 +1056,7 @@ function invoiceShareText(inv, items){
   const out = [shop, `فاتورة #${inv.number}`, `${p2(d.getDate())}/${p2(d.getMonth()+1)} ${p2(d.getHours())}:${p2(d.getMinutes())}`, '----------------'];
   lines.forEach(l => out.push(l));
   out.push('----------------');
+  if(Number(inv.tax) > 0){ out.push(`قبل الضريبة: ${fmt(round2(Number(inv.total)-Number(inv.tax)))} ${c}`); out.push(`الضريبة: ${fmt(inv.tax)} ${c}`); }
   out.push(`الإجمالي: ${fmt(inv.total)} ${c}`);
   if(Number(inv.paid) > 0) out.push(`المدفوع: ${fmt(inv.paid)} ${c}`);
   if(Number(inv.due) > 0) out.push(`الباقي: ${fmt(inv.due)} ${c}`);
@@ -1063,6 +1084,8 @@ function invoiceHTML(id){
     <div class="screenhead"><button class="btn" data-act="nav" data-nav="invoices">رجوع</button><h1>فاتورة #${inv.number}</h1></div>
     <div class="card">
       ${items.map(it=>`<div class="row"><div class="t"><div class="n">${esc(it.name)}</div><div class="s">${it.qty} × ${fmt(it.price)}</div></div><div class="v">${money(it.total)}</div></div>`).join('')}
+      ${Number(inv.tax)>0?`<div class="row"><div class="t"><div class="n">المجموع قبل الضريبة</div></div><div class="v">${money(round2(Number(inv.total)-Number(inv.tax)))}</div></div>
+      <div class="row"><div class="t"><div class="n">الضريبة</div></div><div class="v">${money(inv.tax)}</div></div>`:''}
       <div class="row" style="border-top:1px solid var(--line)"><div class="t"><div class="n">الإجمالي</div></div><div class="v" style="font-size:16px">${money(inv.total)}</div></div>
       <div class="row"><div class="t"><div class="n">طريقة الدفع</div></div><div class="v">${METHODS[inv.pay_method]||''}</div></div>
       ${Number(inv.due)>0?`<div class="row"><div class="t"><div class="n">الباقي على العميل</div></div><div class="v" style="color:var(--red)">${fmt(inv.due)} ${cur()}</div></div>`:''}
@@ -1261,6 +1284,8 @@ function reportHTML(){
   const retProf = DB.one(`SELECT COALESCE(SUM(ri.qty*(ri.price-ri.cost)),0) v FROM return_items ri JOIN invoice_returns r ON r.id=ri.return_id WHERE ${spanR}`);
   const spanE = span.replace(/i\.created_at/g, 'e.created_at');
   const exp = DB.one(`SELECT COUNT(*) n, COALESCE(SUM(e.amount),0) t FROM expenses e WHERE ${spanE}`);
+  const taxSum = DB.one(`SELECT COALESCE(SUM(i.tax),0) v FROM invoices i WHERE ${span} AND i.status<>'canceled' AND i.kind<>'quote'`);
+  const retTax = DB.one(`SELECT COALESCE(SUM(r.tax),0) v FROM invoice_returns r WHERE ${spanR}`);
   const spanI = span.replace(/i\.created_at/g, 'ic.created_at');
   const inc = DB.one(`SELECT COUNT(*) n, COALESCE(SUM(ic.amount),0) t FROM incomes ic WHERE ${spanI}`);
   const items = DB.one(`SELECT COALESCE(SUM(ii.qty),0) q FROM invoice_items ii JOIN invoices i ON i.id=ii.invoice_id WHERE ${span} AND i.status<>'canceled' AND i.kind<>'quote'`);
@@ -1296,6 +1321,7 @@ function reportHTML(){
       <div class="card"><div class="k">المصروفات</div><div class="num" style="color:var(--red)">${fmt(exp.t)}<span class="cur">${cur()}</span></div></div>
       <div class="card"><div class="k">إيرادات أخرى</div><div class="num" style="color:var(--green)">${fmt(inc.t)}<span class="cur">${cur()}</span></div></div>
       <div class="card" style="flex:1"><div class="k">صافي الربح</div><div class="num">${fmt(round2(prof.v - retProf.v - exp.t + inc.t))}<span class="cur">${cur()}</span></div></div>
+      ${Number(taxSum.v)||Number(retTax.v)?`<div class="card" style="flex:1"><div class="k">الضريبة المحصّلة</div><div class="num">${fmt(round2(Number(taxSum.v)-Number(retTax.v)))}<span class="cur">${cur()}</span></div></div>`:''}
     </div>
     <div class="stat">
       <div class="card"><div class="k">المحصّل</div><div class="num">${fmt(k.p)}<span class="cur">${cur()}</span></div></div>
@@ -1450,6 +1476,7 @@ function escposText(inv){
     L.push('  ' + it.qty + ' × ' + fmt(it.price) + '        ' + fmt(it.total));
   });
   L.push('--------------------------------');
+  if(Number(inv.tax)>0){ L.push('قبل الضريبة: ' + fmt(round2(Number(inv.total)-Number(inv.tax))) + ' ' + cur()); L.push('الضريبة: ' + fmt(inv.tax) + ' ' + cur()); }
   L.push('الإجمالي: ' + fmt(inv.total) + ' ' + cur());
   if(Number(inv.due)>0) L.push('الباقي: ' + fmt(inv.due) + ' ' + cur());
   L.push((METHODS[inv.pay_method]||'') + (cust ? ' — ' + cust.name : ''));
@@ -1591,6 +1618,7 @@ async function receiptCanvas(inv){
     y += Math.round(size * 1.6) + 2;
   };
   if(Number(inv.discount) > 0) row('الخصم', '−' + fmt(inv.discount) + ' ' + cur(), 14, false);
+  if(Number(inv.tax) > 0){ row('قبل الضريبة', fmt(round2(Number(inv.total)-Number(inv.tax))) + ' ' + cur(), 14, false); row('الضريبة', fmt(inv.tax) + ' ' + cur(), 14, false); }
   row('الإجمالي', fmt(inv.total) + ' ' + cur(), 18, true);
   if(Number(inv.due) > 0) row('الباقي', fmt(inv.due) + ' ' + cur(), 16, true);
   if(cust) row('العميل', cust.name, 14, false);
@@ -1880,6 +1908,7 @@ function moreHTML(){
       <div class="row" data-act="nav" data-nav="stocktake"><div class="t"><div class="n">الجرد الفعلي</div><div class="s">عدّ الأصناف وسجّل الفرق كتسوية</div></div><div class="v">فتح</div></div>
       <div class="row" data-act="nav" data-nav="warehouses"><div class="t"><div class="n">المخازن</div><div class="s">مخازن متعددة وتحويل بينها</div></div><div class="v">${warehouses().length}</div></div>
       <div class="row" data-act="nav" data-nav="accounts"><div class="t"><div class="n">الصندوق والحسابات</div><div class="s">خزائن وحسابات بنكية وتحويل بينها</div></div><div class="v">${money(accountsTotal())}</div></div>
+      <div class="row" data-act="taxset"><div class="t"><div class="n">الضريبة</div><div class="s">${taxRate()>0?'ضريبة '+taxRate()+'% على كل فاتورة':'مفيش ضريبة'}</div></div><div class="v">${taxRate()>0?taxRate()+'%':'تغيير'}</div></div>
       <div class="row" data-act="printers"><div class="t"><div class="n">الطابعة الحرارية</div><div class="s">${esc(DB.setting('printer_address','') ? (DB.setting('printer_name','')||'طابعة مختارة') : 'لم يتم اختيار طابعة')}</div></div><div class="v">تغيير</div></div>
     </div>
     <div class="sec-title">قفل التطبيق</div>
@@ -1940,7 +1969,9 @@ document.addEventListener('click', e=>{
     case 'pay': openPay(); break;
     case 'method': S.method=id; renderSheet(); break;
     case 'confirmpay': doPay(); break;
-    case 'closesheet': S.payOpen=false; S.edit=null; S.acc=null; S.wh=null; renderSheet(); break;
+    case 'closesheet': S.payOpen=false; S.edit=null; S.acc=null; S.wh=null; S.tax=false; renderSheet(); break;
+    case 'taxset': S.tax=true; renderSheet(); break;
+    case 'savetax': { const v=Number(($('#tx_rate')||{}).value)||0; DB.setSetting('tax_rate', Math.max(0,Math.min(100,v))); S.tax=false; renderSheet(); toast('تم حفظ نسبة الضريبة'); render(); break; }
     case 'account': S.accId=id; S.tab='account'; render(); break;
     case 'newacc': openAccSheet('new'); break;
     case 'accdep': openAccSheet('deposit', id); break;
