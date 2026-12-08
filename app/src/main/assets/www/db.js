@@ -131,6 +131,9 @@ const DB = (function(){
     ensureColumn('invoice_items','is_service','INTEGER DEFAULT 0');
     ensureColumn('purchases','kind',"TEXT DEFAULT 'sale'");
     ensureColumn('invoices','tax','REAL DEFAULT 0');
+    ensureColumn('invoices','fx_code','TEXT');
+    ensureColumn('invoices','fx_amount','REAL DEFAULT 0');
+    ensureColumn('invoices','fx_rate','REAL DEFAULT 0');
     ensureColumn('invoice_returns','tax','REAL DEFAULT 0');
     const seeded = one('SELECT COUNT(*) c FROM products');
     if(!bytes || !seeded || !seeded.c){ seed(); }

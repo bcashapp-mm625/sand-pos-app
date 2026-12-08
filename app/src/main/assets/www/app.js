@@ -10,7 +10,7 @@ window.addEventListener('unhandledrejection', e => {
   try { const r = e.reason; if(window.SandNative && window.SandNative.jsError) window.SandNative.jsError('promise: ' + ((r && (r.stack||r.message)) || r)); } catch(x){}
 });
 
-const APP_VERSION='0.28.0';
+const APP_VERSION='0.29.0';
 
 /* Any JavaScript failure is shown on screen instead of leaving a blank page. */
 function sandFatal(msg){
@@ -22,12 +22,32 @@ function sandFatal(msg){
 }
 window.addEventListener('error', e => sandFatal((e.message||'') + ' — ' + String(e.filename||'').split('/').pop() + ':' + (e.lineno||'')));
 window.addEventListener('unhandledrejection', e => sandFatal(String((e.reason && e.reason.message) || e.reason || '')));
-const S = { tab:'sale', cart:[], cat:'all', q:'', form:null, invoiceId:null, lastInvoice:null, payOpen:false, method:'cash', invSub:'products', pform:null, sform:null, purchaseId:null, finSub:'invoices', creditId:'', payNow:'', customerId:null, custForm:null, payCustomer:null, rep:'today', labelQty:{}, printMode:null, disc:0, edit:null, ret:null, expForm:null, editInv:null, owner:false, pin:null, acc:null, accId:null, wh:null, whId:null, incForm:null, quoteId:null, poId:null, tax:false, scan:false, scanStream:null };
+const S = { tab:'sale', cart:[], cat:'all', q:'', form:null, invoiceId:null, lastInvoice:null, payOpen:false, method:'cash', invSub:'products', pform:null, sform:null, purchaseId:null, finSub:'invoices', creditId:'', payNow:'', customerId:null, custForm:null, payCustomer:null, rep:'today', labelQty:{}, printMode:null, disc:0, edit:null, ret:null, expForm:null, editInv:null, owner:false, pin:null, acc:null, accId:null, wh:null, whId:null, incForm:null, quoteId:null, poId:null, tax:false, scan:false, scanStream:null, payCur:'', payRecv:'' };
 const $ = s => document.querySelector(s);
 const esc = s => String(s==null?'':s).replace(/[&<>"']/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const fmt = n => (Math.round((Number(n)||0)*100)/100).toFixed(2);
-const money = n => { const v = Number(n)||0; return v<0 ? `<span class="amt" dir="ltr">−${fmt(Math.abs(v))}</span><span class="cur">ج.م</span>` : `<span class="amt">${fmt(v)}</span><span class="cur">ج.م</span>`; };
+const money = n => { const v = Number(n)||0; const s = cur(); return v<0 ? `<span class="amt" dir="ltr">−${fmt(Math.abs(v))}</span><span class="cur">${s}</span>` : `<span class="amt">${fmt(v)}</span><span class="cur">${s}</span>`; };
 const cur = () => DB.setting('currency','ج.م');
+function currencies(){ try { const a = JSON.parse(DB.setting('currencies','[]')); return Array.isArray(a) ? a.filter(c=>c && c.code) : []; } catch(e){ return []; } }
+function saveCurrencies(list){ DB.setSetting('currencies', JSON.stringify(list)); }
+function fxByCode(code){ return currencies().find(c=>c.code===code) || null; }
+function payTotal(){ const sub = cartTotal(); return round2(sub + round2(sub * taxRate() / 100)); }
+function invFx(inv){ const code = inv && inv.fx_code ? String(inv.fx_code) : ''; if(!code) return null;
+  const amount = Number(inv.fx_amount)||0, rate = Number(inv.fx_rate)||0;
+  if(!(amount>0) || !(rate>0)) return null;
+  return { code, amount, rate, base: round2(amount*rate) }; }
+function invFxChange(inv){ const f = invFx(inv); if(!f) return 0; return round2(f.amount - (Number(inv.total)||0)/f.rate); }
+function fxPreviewHTML(){
+  const c = fxByCode(S.payCur);
+  if(!c) return '';
+  const rate = Number(c.rate)||0, recv = Number(S.payRecv)||0, total = payTotal();
+  if(!(rate>0)) return `<span style="color:var(--red)">سعر العملة صفر — عدّله من شاشة العملات</span>`;
+  if(!(recv>0)) return `<span class="muted">1 ${esc(c.code)} = ${fmt(rate)} ${cur()} · اكتب المبلغ اللي العميل ناوله</span>`;
+  const base = round2(recv*rate), diff = round2(recv - total/rate);
+  return `<span>يعادل <b>${fmt(base)} ${cur()}</b></span>` + (diff >= 0
+    ? ` · <span style="color:var(--green)">الباقي ${fmt(diff)} ${esc(c.code)}</span>`
+    : ` · <span style="color:var(--red)">ناقص ${fmt(Math.abs(diff))} ${esc(c.code)}</span>`);
+}
 function taxRate(){ return Number(DB.setting('tax_rate','0')) || 0; }
 function cartTax(){ return round2(cartTotal() * taxRate() / 100); }
 function cartGrand(){ return round2(cartTotal() + cartTax()); }
@@ -534,6 +554,12 @@ function renderSheet(){
     <h3>اختر طريقة الدفع ثم أكد</h3>
     <div class="paytotal"><div class="val">${fmt(cartTotal())}</div><span class="cur">${cur()}</span></div>
     <div class="methods">${Object.entries(METHODS).map(([k,v])=>`<button class="method ${S.method===k?'on':''}" data-act="method" data-id="${k}">${v}</button>`).join('')}</div>
+    ${S.method==='cash' && currencies().length ? `<div class="card" style="margin:10px 0;padding:8px 14px">
+      <div class="muted" style="margin:2px 0 6px">العميل دفع بعملة تانية؟</div>
+      <div class="methods">${[{code:'',sym:cur()}].concat(currencies().map(c=>({code:c.code,sym:c.symbol||c.code}))).map(c=>`<button class="method ${(S.payCur||'')===c.code?'on':''}" data-act="paycur" data-id="${esc(c.code)}">${esc(c.sym)}</button>`).join('')}</div>
+      ${S.payCur?`<div class="field" style="margin-top:8px"><label>المبلغ المستلم (${esc(S.payCur)})</label><input id="pc_recv" type="number" inputmode="decimal" value="${esc(S.payRecv||'')}" placeholder="0"></div>
+      <div id="fxPreview" style="font-size:12.5px;margin-bottom:2px">${fxPreviewHTML()}</div>`:''}
+    </div>`:''}
     ${S.method==='credit'?`<div class="creditbox">
       <div class="field"><label>العميل</label><select id="cr_customer">${['<option value="">اختر العميل</option>'].concat(DB.all('SELECT id,name,balance FROM customers ORDER BY name').map(c=>`<option value="${c.id}" ${S.creditId===c.id?'selected':''}>${esc(c.name)}${Number(c.balance)>0?' — عليه '+fmt(c.balance):''}</option>`)).join('')}</select></div>
       <div class="field"><label>المدفوع الآن (الباقي على الحساب)</label><input id="cr_paid" type="number" inputmode="decimal" min="0" value="${esc(S.payNow)}" placeholder="0"></div>
@@ -558,8 +584,16 @@ function doPay(){
     due = Math.round((total - paid)*100)/100;
     status = due<=0 ? 'paid' : (paid>0 ? 'partial' : 'credit');
   }
-  DB.run('INSERT INTO invoices(id,number,kind,customer_id,total,paid,pay_method,status,due,discount,tax,created_at,device) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)',
-    [id, num, 'sale', customerId, total, paid, method, status, due, invDisc, tax, at, DB.deviceId()]);
+  let fxCode = '', fxAmount = 0, fxRate = 0;
+  if(method==='cash' && S.payCur){
+    const c = fxByCode(S.payCur);
+    if(!c || !(Number(c.rate)>0)){ toast('سعر العملة مش مضبوط — عدّله من شاشة العملات'); return; }
+    fxCode = c.code; fxRate = Number(c.rate); fxAmount = round2(Number(S.payRecv)||0);
+    if(!(fxAmount>0)){ toast('اكتب المبلغ المستلم بالـ' + fxCode); return; }
+    if(round2(fxAmount*fxRate) + 0.005 < total){ toast('المبلغ بالـ' + fxCode + ' أقل من الإجمالي'); return; }
+  }
+  DB.run('INSERT INTO invoices(id,number,kind,customer_id,total,paid,pay_method,status,due,discount,tax,created_at,device,fx_code,fx_amount,fx_rate) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+    [id, num, 'sale', customerId, total, paid, method, status, due, invDisc, tax, at, DB.deviceId(), fxCode, fxAmount, fxRate]);
   S.cart.forEach(i=>{
     DB.run('INSERT INTO invoice_items(id,invoice_id,product_id,name,qty,price,cost,total,disc,is_service) VALUES(?,?,?,?,?,?,?,?,?,?)',
       [DB.uuid(), id, i.product_id||'', i.name, i.qty, i.price, i.cost, lineNet(i), Number(i.disc)||0, i.is_service?1:0]);
@@ -575,7 +609,7 @@ function doPay(){
   }
   if(paid > 0) cashIn(paid, 'فاتورة #'+num, METHODS[method]||'', method);
   DB.logChange('invoice', id, 'create', { number:num, total, method, status, due });
-  S.cart = []; S.payOpen = false; S.disc = 0; S.edit = null; S.lastInvoice = id; S.tab='receipt';
+  S.cart = []; S.payOpen = false; S.disc = 0; S.edit = null; S.payCur=''; S.payRecv=''; S.lastInvoice = id; S.tab='receipt';
   render();
 }
 
@@ -599,6 +633,10 @@ function receiptHTML(){
       ${Number(inv.tax)>0?`<div class="r-line"><span>المجموع قبل الضريبة</span><span>${fmt(round2(Number(inv.total)-Number(inv.tax)))} ${cur()}</span></div>
       <div class="r-line"><span>الضريبة</span><span>${fmt(inv.tax)} ${cur()}</span></div>`:''}
       <div class="r-tot"><span>الإجمالي</span><span>${fmt(inv.total)} ${cur()}</span></div>
+      ${(()=>{ const f = invFx(inv); if(!f) return ''; const ch = invFxChange(inv);
+        return `<div class="r-line"><span>استلمت ${fmt(f.amount)} ${esc(f.code)}</span><span>${fmt(f.base)} ${cur()}</span></div>
+        <div class="r-line" style="color:#846c4c"><span>سعر ${esc(f.code)}</span><span>${fmt(f.rate)} ${cur()}</span></div>` +
+        (ch>0?`<div class="r-line" style="color:#846c4c"><span>الباقي للعميل</span><span>${fmt(ch)} ${esc(f.code)}</span></div>`:''); })()}
       <div class="r-line" style="color:#846c4c"><span>${METHODS[inv.pay_method]||''}</span><span>${inv.status==='paid'?'مدفوع':(Number(inv.paid)>0?'مدفوع '+fmt(inv.paid):'غير مدفوع')}</span></div>
       ${Number(inv.due)>0?`<div class="r-line" style="color:var(--red)"><span>الباقي على الحساب</span><span>${fmt(inv.due)} ${cur()}</span></div>`:''}
       ${inv.customer_id?`<div class="r-line"><span>العميل</span><span>${esc((DB.one('SELECT name FROM customers WHERE id=?',[inv.customer_id])||{}).name||'')}</span></div>`:''}
@@ -1183,6 +1221,7 @@ function invoiceShareText(inv, items){
   out.push('----------------');
   if(Number(inv.tax) > 0){ out.push(`قبل الضريبة: ${fmt(round2(Number(inv.total)-Number(inv.tax)))} ${c}`); out.push(`الضريبة: ${fmt(inv.tax)} ${c}`); }
   out.push(`الإجمالي: ${fmt(inv.total)} ${c}`);
+  { const f = invFx(inv); if(f){ out.push(`استلمت: ${fmt(f.amount)} ${f.code} = ${fmt(f.base)} ${c}`); out.push(`سعر ${f.code}: ${fmt(f.rate)} ${c}`); const ch = invFxChange(inv); if(ch>0) out.push(`الباقي: ${fmt(ch)} ${f.code}`); } }
   if(Number(inv.paid) > 0) out.push(`المدفوع: ${fmt(inv.paid)} ${c}`);
   if(Number(inv.due) > 0) out.push(`الباقي: ${fmt(inv.due)} ${c}`);
   out.push('شكراً لتعاملكم معنا');
@@ -1213,6 +1252,7 @@ function invoiceHTML(id){
       <div class="row"><div class="t"><div class="n">الضريبة</div></div><div class="v">${money(inv.tax)}</div></div>`:''}
       <div class="row" style="border-top:1px solid var(--line)"><div class="t"><div class="n">الإجمالي</div></div><div class="v" style="font-size:16px">${money(inv.total)}</div></div>
       <div class="row"><div class="t"><div class="n">طريقة الدفع</div></div><div class="v">${METHODS[inv.pay_method]||''}</div></div>
+      ${(()=>{ const f = invFx(inv); return f ? `<div class="row"><div class="t"><div class="n">مدفوع بعملة</div><div class="s">1 ${esc(f.code)} = ${fmt(f.rate)} ${cur()}</div></div><div class="v">${fmt(f.amount)} ${esc(f.code)}</div></div>` : ''; })()}
       ${Number(inv.due)>0?`<div class="row"><div class="t"><div class="n">الباقي على العميل</div></div><div class="v" style="color:var(--red)">${fmt(inv.due)} ${cur()}</div></div>`:''}
       ${(()=>{ const rs = invoiceReturns(id); const rt = round2(rs.reduce((s2,r)=>s2+Number(r.total),0));
         return rt>0 ? `<div class="row"><div class="t"><div class="n">المرتجعات</div><div class="s">${rs.length} مرتجع</div></div><div class="v" style="color:var(--red)">−${fmt(rt)} ${cur()}</div></div>` : ''; })()}
@@ -1416,6 +1456,7 @@ function reportHTML(){
   const items = DB.one(`SELECT COALESCE(SUM(ii.qty),0) q FROM invoice_items ii JOIN invoices i ON i.id=ii.invoice_id WHERE ${span} AND i.status<>'canceled' AND i.kind<>'quote'`);
   const top = DB.all(`SELECT ii.name, SUM(ii.qty) q, SUM(ii.total) t FROM invoice_items ii JOIN invoices i ON i.id=ii.invoice_id WHERE ${span} AND i.status<>'canceled' AND i.kind<>'quote' GROUP BY ii.name ORDER BY t DESC LIMIT 6`);
   const byMethod = DB.all(`SELECT i.pay_method m, COUNT(*) n, SUM(i.total) t FROM invoices i WHERE ${span} AND i.status<>'canceled' AND i.kind<>'quote' GROUP BY i.pay_method ORDER BY t DESC`);
+  const fxRows = DB.all(`SELECT i.fx_code code, COUNT(*) n, SUM(i.fx_amount) fa, SUM(i.paid) base FROM invoices i WHERE ${span} AND i.status<>'canceled' AND i.kind<>'quote' AND COALESCE(i.fx_code,'')<>'' GROUP BY i.fx_code ORDER BY base DESC`);
   const topCust = DB.all(`SELECT c.name, COUNT(*) n, SUM(i.total) t, SUM(i.due) d FROM invoices i JOIN customers c ON c.id=i.customer_id WHERE i.customer_id<>'' AND ${span} GROUP BY c.id ORDER BY t DESC LIMIT 5`);
   const low = DB.all(`SELECT * FROM products WHERE stock <= min_stock ORDER BY stock LIMIT 8`);
   const stockVal = DB.one(`SELECT COALESCE(SUM(stock*cost),0) c, COALESCE(SUM(stock*price),0) p, COUNT(*) n FROM products`);
@@ -1456,6 +1497,9 @@ function reportHTML(){
 
     <div class="sec-title">حسب طريقة الدفع</div>
     <div class="card" style="padding:2px 14px">${byMethod.map(m=>`<div class="row"><div class="t"><div class="n">${METHODS[m.m]||m.m||'غير محدد'}</div><div class="s">${m.n} فاتورة</div></div><div class="v">${money(m.t)}</div></div>`).join('') || `<div class="empty">لا مبيعات في الفترة</div>`}</div>
+
+    ${fxRows.length?`<div class="sec-title">مدفوعات بعملات تانية</div>
+    <div class="card" style="padding:2px 14px">${fxRows.map(f=>`<div class="row"><div class="t"><div class="n">${esc(f.code)}</div><div class="s">${f.n} فاتورة</div></div><div class="v">${fmt(f.fa)} ${esc(f.code)}<div class="s" style="font-size:11px;color:var(--muted)">= ${fmt(f.base)} ${cur()}</div></div></div>`).join('')}</div>`:''}
 
     <div class="sec-title">الأكثر بيعاً</div>
     <div class="card" style="padding:2px 14px">${top.map(t=>`<div class="row"><div class="t"><div class="n">${esc(t.name)}</div><div class="s">${Number(t.q)} وحدة</div></div><div class="v">${money(t.t)}</div></div>`).join('') || `<div class="empty">لا مبيعات بعد</div>`}</div>
@@ -1582,6 +1626,10 @@ function receiptPrintHTML(inv){
     <div class="rcp-sep"></div>
     ${Number(inv.discount)>0?`<div class="rcp-line"><span>الخصم</span><span>${fmt(inv.discount)} ${cur()}</span></div>`:''}
     <div class="rcp-line rcp-tot"><span>الإجمالي</span><span>${fmt(inv.total)} ${cur()}</span></div>
+    ${(()=>{ const f = invFx(inv); if(!f) return ''; const ch = invFxChange(inv);
+      return `<div class="rcp-line"><span>استلمت ${fmt(f.amount)} ${esc(f.code)}</span><span>${fmt(f.base)} ${cur()}</span></div>
+      <div class="rcp-line rcp-q"><span>1 ${esc(f.code)} = ${fmt(f.rate)} ${cur()}</span><span></span></div>` +
+      (ch>0?`<div class="rcp-line"><span>الباقي للعميل</span><span>${fmt(ch)} ${esc(f.code)}</span></div>`:''); })()}
     ${Number(inv.due)>0?`<div class="rcp-line"><span>الباقي</span><span>${fmt(inv.due)} ${cur()}</span></div>`:''}
     ${cust?`<div class="rcp-line"><span>العميل</span><span>${esc(cust.name)}</span></div>`:''}
     <div class="rcp-bar">${barcodeSVG('INV'+inv.number,{width:1.3,height:38,fontSize:10,margin:0,displayValue:false})}</div>
@@ -1603,6 +1651,7 @@ function escposText(inv){
   L.push('--------------------------------');
   if(Number(inv.tax)>0){ L.push('قبل الضريبة: ' + fmt(round2(Number(inv.total)-Number(inv.tax))) + ' ' + cur()); L.push('الضريبة: ' + fmt(inv.tax) + ' ' + cur()); }
   L.push('الإجمالي: ' + fmt(inv.total) + ' ' + cur());
+  { const f = invFx(inv); if(f){ L.push('استلمت: ' + fmt(f.amount) + ' ' + f.code + ' = ' + fmt(f.base) + ' ' + cur()); L.push('سعر ' + f.code + ': ' + fmt(f.rate) + ' ' + cur()); const ch = invFxChange(inv); if(ch>0) L.push('الباقي: ' + fmt(ch) + ' ' + f.code); } }
   if(Number(inv.due)>0) L.push('الباقي: ' + fmt(inv.due) + ' ' + cur());
   L.push((METHODS[inv.pay_method]||'') + (cust ? ' — ' + cust.name : ''));
   L.push('شكراً لتعاملكم معنا');
@@ -1745,6 +1794,7 @@ async function receiptCanvas(inv){
   if(Number(inv.discount) > 0) row('الخصم', '−' + fmt(inv.discount) + ' ' + cur(), 14, false);
   if(Number(inv.tax) > 0){ row('قبل الضريبة', fmt(round2(Number(inv.total)-Number(inv.tax))) + ' ' + cur(), 14, false); row('الضريبة', fmt(inv.tax) + ' ' + cur(), 14, false); }
   row('الإجمالي', fmt(inv.total) + ' ' + cur(), 18, true);
+  { const f = invFx(inv); if(f){ row('استلمت ' + fmt(f.amount) + ' ' + f.code, fmt(f.base) + ' ' + cur(), 14, false); row('سعر ' + f.code, fmt(f.rate) + ' ' + cur(), 13, false); const ch = invFxChange(inv); if(ch>0) row('الباقي', fmt(ch) + ' ' + f.code, 13, false); } }
   if(Number(inv.due) > 0) row('الباقي', fmt(inv.due) + ' ' + cur(), 16, true);
   if(cust) row('العميل', cust.name, 14, false);
   y += 4;
@@ -2019,6 +2069,56 @@ function savePayment(id){
 }
 
 /* ---------- more ---------- */
+function currenciesHTML(){
+  const list = currencies();
+  return `<div class="scroll">
+    <div class="screenhead"><h1>العملات</h1><button class="btn" data-act="nav" data-nav="more">رجوع</button></div>
+    <div class="card">
+      <div class="field"><label>عملة المتجر الأساسية</label><input id="cur_base" value="${esc(cur())}"></div>
+      <div class="muted" style="margin:-4px 2px 8px">كل الأسعار والتقارير والخزنة بالعملة دي. الرمز بيتكتب زي ما هو (ج.م، ر.س، د.إ).</div>
+      <button class="btn gold" style="width:100%;justify-content:center" data-act="savecurbase">حفظ العملة الأساسية</button>
+    </div>
+    <div class="sec-title">عملات تانية للتحصيل</div>
+    <div class="card" style="padding:2px 14px">
+      ${list.map((c,i)=>`<div class="row"><div class="t"><div class="n">${esc(c.code)} ${esc(c.symbol||'')}</div><div class="s">1 ${esc(c.code)} = ${fmt(c.rate)} ${cur()}</div></div><button class="btn" data-act="delcur" data-id="${i}">حذف</button></div>`).join('') || `<div class="empty">مفيش عملات مضافة</div>`}
+    </div>
+    <div class="card">
+      <div class="field"><label>كود العملة</label><input id="cur_code" placeholder="USD" maxlength="6"></div>
+      <div class="field"><label>الرمز</label><input id="cur_sym" placeholder="$" maxlength="6"></div>
+      <div class="field"><label>سعرها بالعملة الأساسية</label><input id="cur_rate" type="number" inputmode="decimal" placeholder="48.50"></div>
+      <button class="btn gold" style="width:100%;justify-content:center" data-act="addcur">إضافة عملة</button>
+    </div>
+    <div class="muted" style="margin:0 2px 12px">لما العميل يدفع بعملة تانية، التحصيل بيتحوّل للعملة الأساسية بسعرها، والفاتورة بتحتفظ بالعملة والمبلغ والسعر وقت الدفع.</div>
+  </div>`;
+}
+function saveCurBase(){
+  const v = (($('#cur_base')||{}).value || '').trim();
+  if(!v){ toast('اكتب رمز العملة'); return; }
+  DB.setSetting('currency', v);
+  toast('العملة الأساسية بقت ' + v);
+  render();
+}
+function addCurrency(){
+  const code = (($('#cur_code')||{}).value || '').trim().toUpperCase();
+  const sym = (($('#cur_sym')||{}).value || '').trim();
+  const rate = Number((($('#cur_rate')||{}).value) || 0);
+  if(!code){ toast('اكتب كود العملة'); return; }
+  if(!(rate>0)){ toast('اكتب سعر العملة بالعملة الأساسية'); return; }
+  const list = currencies().filter(c=>c.code!==code);
+  list.push({ code, symbol: sym || code, rate: round2(rate) });
+  saveCurrencies(list);
+  toast('اتضافت ' + code);
+  render();
+}
+function delCurrency(i){
+  const list = currencies();
+  const c = list[Number(i)];
+  if(!c) return;
+  saveCurrencies(list.filter(x=>x.code!==c.code));
+  toast('اتشالت ' + c.code);
+  render();
+}
+
 function moreHTML(){
   const plan = Plan.plan();
   return `<div class="scroll">
@@ -2033,6 +2133,7 @@ function moreHTML(){
       <div class="row" data-act="nav" data-nav="stocktake"><div class="t"><div class="n">الجرد الفعلي</div><div class="s">عدّ الأصناف وسجّل الفرق كتسوية</div></div><div class="v">فتح</div></div>
       <div class="row" data-act="nav" data-nav="warehouses"><div class="t"><div class="n">المخازن</div><div class="s">مخازن متعددة وتحويل بينها</div></div><div class="v">${warehouses().length}</div></div>
       <div class="row" data-act="nav" data-nav="accounts"><div class="t"><div class="n">الصندوق والحسابات</div><div class="s">خزائن وحسابات بنكية وتحويل بينها</div></div><div class="v">${money(accountsTotal())}</div></div>
+      <div class="row" data-act="nav" data-nav="currencies"><div class="t"><div class="n">العملات</div><div class="s">${currencies().length?cur()+ ' + '+currencies().map(c=>c.code).join(', '):'عملة واحدة — '+cur()}</div></div><div class="v">${currencies().length} إضافية</div></div>
       <div class="row" data-act="taxset"><div class="t"><div class="n">الضريبة</div><div class="s">${taxRate()>0?'ضريبة '+taxRate()+'% على كل فاتورة':'مفيش ضريبة'}</div></div><div class="v">${taxRate()>0?taxRate()+'%':'تغيير'}</div></div>
       <div class="row" data-act="printers"><div class="t"><div class="n">الطابعة الحرارية</div><div class="s">${esc(DB.setting('printer_address','') ? (DB.setting('printer_name','')||'طابعة مختارة') : 'لم يتم اختيار طابعة')}</div></div><div class="v">تغيير</div></div>
     </div>
@@ -2057,7 +2158,7 @@ function moreHTML(){
 }
 
 /* ---------- render ---------- */
-const SCREENS = { sale:saleHTML, products:inventoryHTML, inventory:inventoryHTML, productform:productFormHTML, purchaseform:purchaseFormHTML, purchase:()=>purchaseHTML(S.purchaseId), supplierform:supplierFormHTML, invoices:financeHTML, finance:financeHTML, customers:financeHTML, credit:financeHTML, labels:labelsHTML, plans:plansHTML, printers:printersHTML, customerform:customerFormHTML, customer:()=>customerHTML(S.customerId), invoice:()=>invoiceHTML(S.invoiceId), returnform:returnHTML, invoiceedit:invoiceEditHTML, expenses:expensesHTML, expenseform:expenseFormHTML, report:reportHTML, more:moreHTML, receipt:receiptHTML, accounts:accountsHTML, account:()=>accountHTML(S.accId), warehouses:warehousesHTML, warehouse:()=>warehouseHTML(S.whId), stocktake:stocktakeHTML, incomes:incomesHTML, incomeform:incomeFormHTML, quote:()=>quoteHTML(S.quoteId), purchaseorder:()=>purchaseOrderHTML(S.poId) };
+const SCREENS = { sale:saleHTML, products:inventoryHTML, inventory:inventoryHTML, productform:productFormHTML, purchaseform:purchaseFormHTML, purchase:()=>purchaseHTML(S.purchaseId), supplierform:supplierFormHTML, invoices:financeHTML, finance:financeHTML, customers:financeHTML, credit:financeHTML, labels:labelsHTML, plans:plansHTML, printers:printersHTML, customerform:customerFormHTML, customer:()=>customerHTML(S.customerId), invoice:()=>invoiceHTML(S.invoiceId), returnform:returnHTML, invoiceedit:invoiceEditHTML, expenses:expensesHTML, expenseform:expenseFormHTML, report:reportHTML, more:moreHTML, receipt:receiptHTML, accounts:accountsHTML, account:()=>accountHTML(S.accId), warehouses:warehousesHTML, warehouse:()=>warehouseHTML(S.whId), stocktake:stocktakeHTML, incomes:incomesHTML, incomeform:incomeFormHTML, quote:()=>quoteHTML(S.quoteId), purchaseorder:()=>purchaseOrderHTML(S.poId), currencies:currenciesHTML };
 function render(){
   if(hideProfit() && ['expenses','expenseform','incomes','incomeform'].includes(S.tab)){ S.tab='more'; toast('الإيرادات والمصروفات للمالك فقط'); }
   const tab = S.tab;
@@ -2092,7 +2193,11 @@ document.addEventListener('click', e=>{
     case 'inc': changeQty(id, 1); break;
     case 'dec': changeQty(id, -1); break;
     case 'pay': openPay(); break;
-    case 'method': S.method=id; renderSheet(); break;
+    case 'method': S.method=id; S.payCur=''; S.payRecv=''; renderSheet(); break;
+    case 'paycur': S.payCur = id||''; S.payRecv=''; renderSheet(); break;
+    case 'savecurbase': saveCurBase(); break;
+    case 'addcur': addCurrency(); break;
+    case 'delcur': delCurrency(id); break;
     case 'confirmpay': doPay(); break;
     case 'closesheet': S.payOpen=false; S.edit=null; S.acc=null; S.wh=null; S.tax=false; stopScan(); renderSheet(); break;
     case 'taxset': S.tax=true; renderSheet(); break;
@@ -2250,6 +2355,7 @@ document.addEventListener('change', e=>{
 });
 document.addEventListener('input', e=>{
   if(e.target.id==='cr_paid'){ S.payNow = e.target.value; }
+  if(e.target.id==='pc_recv'){ S.payRecv = e.target.value; const fx=$('#fxPreview'); if(fx) fx.innerHTML = fxPreviewHTML(); }
   if(e.target.id==='f_barcode'){ const prev=document.getElementById('f_bcprev'); if(prev) prev.innerHTML = e.target.value ? barcodeSVG(e.target.value,{height:46}) : ''; }
   if(e.target.id==='q'){ S.q = e.target.value; const g=$('#grid'); if(g) g.innerHTML = gridHTML(); }
   if(e.target.id==='pq'){ S.q = e.target.value; render(); const el=document.getElementById('pq'); if(el){ el.focus(); el.setSelectionRange(el.value.length, el.value.length);} }
