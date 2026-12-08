@@ -51,6 +51,12 @@ const DB = (function(){
   CREATE INDEX IF NOT EXISTS ix_pur_created ON purchases(created_at);
   CREATE INDEX IF NOT EXISTS ix_cpay_cust ON customer_payments(customer_id);
   CREATE INDEX IF NOT EXISTS ix_inv_cust ON invoices(customer_id);
+  CREATE TABLE IF NOT EXISTS invoice_returns(id TEXT PRIMARY KEY, invoice_id TEXT, number INTEGER,
+    total REAL DEFAULT 0, method TEXT, note TEXT, created_at TEXT, device TEXT);
+  CREATE TABLE IF NOT EXISTS return_items(id TEXT PRIMARY KEY, return_id TEXT, product_id TEXT, name TEXT,
+    qty REAL, price REAL, cost REAL DEFAULT 0, total REAL);
+  CREATE INDEX IF NOT EXISTS ix_ret_inv ON invoice_returns(invoice_id);
+  CREATE INDEX IF NOT EXISTS ix_ritems ON return_items(return_id);
   `;
 
   /* Old installs already have these tables without the newer columns; add them once. */
