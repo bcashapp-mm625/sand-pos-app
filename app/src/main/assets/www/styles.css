@@ -196,3 +196,5 @@ input[type=checkbox]{accent-color:var(--gold);width:22px;height:22px}
 .printbar .muted{font-size:11px}
 @media print{ .printbar{display:none!important} }
 .fatalbar{position:fixed;top:0;left:0;right:0;z-index:100000;background:#b3402e;color:#fff;font-size:11px;line-height:1.5;padding:6px 10px;direction:ltr;text-align:left;max-height:40%;overflow:auto;white-space:pre-wrap}
+.plan-on{border-color:var(--gold);box-shadow:0 0 0 2px var(--goldsoft) inset}
+.cur{margin-inline-end:3px}

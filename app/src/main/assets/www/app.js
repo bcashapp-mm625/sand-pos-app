@@ -2,7 +2,7 @@
    APP_VERSION must match android/app/build.gradle.kts versionName.
    Screens: sale, products, purchases, suppliers, customers, credit, invoices, reports, more.
    All data local (SQLite in IndexedDB). Features gated through Plan.on(flag). */
-const APP_VERSION='0.13.0';
+const APP_VERSION='0.14.0';
 
 /* Any JavaScript failure is shown on screen instead of leaving a blank page. */
 function sandFatal(msg){
@@ -452,6 +452,33 @@ function reportHTML(){
 }
 
 
+/* ---------- plans ---------- */
+function plansHTML(){
+  const cur = Plan.plan();
+  const all = Object.values(PLANS);
+  const cards = all.map(pl=>{
+    const on = pl.id === cur.id;
+    return `<div class="card ${on?'plan-on':''}" style="margin-bottom:10px">
+      <div class="row" style="border-bottom:0">
+        <div class="t"><div class="n">${esc(pl.name)}${on?' — خطتك':''}</div><div class="s">${esc(pl.note||'')}</div></div>
+        <div class="v">${pl.price ? money(pl.price) + ' / شهر' : 'مجاناً'}</div>
+      </div>
+      <div class="muted" style="font-size:11.5px;margin-top:6px">${pl.flags.length} ميزة مفتوحة</div>
+    </div>`;
+  }).join('');
+  return `<div class="scroll">
+    <div class="screenhead"><h1>الخطط</h1><button class="btn" data-act="nav" data-nav="more">رجوع</button></div>
+    <div class="card" style="margin-bottom:12px"><div class="muted">كل الميزات مفتوحة الآن على خطتك بلا مقابل. الخطط المدفوعة معروضة للاطلاع فقط، والاشتراك سيعمل بعد ربط حساب الدفع.</div></div>
+    ${cards}
+    <div class="sec-title">ما الذي تفتحه الخطط</div>
+    <div class="card" style="padding:2px 14px">
+      ${Plan.flags().slice(0,10).map(f=>`<div class="row"><div class="t"><div class="n" style="font-size:12.5px">${esc(featureName(f))}</div></div><div class="v" style="color:${Plan.on(f)?'var(--green)':'var(--muted)'}">${Plan.on(f)?'مفتوحة':'مقفلة'}</div></div>`).join('')}
+    </div>
+    <button class="btn" style="width:100%;justify-content:center;margin-top:12px;opacity:.6" data-act="paymob-off">الاشتراك عبر Paymob — غير مفعّل بعد</button>
+    <div class="muted center" style="margin-top:8px;font-size:11px">Paymob يبقى مغلقاً حتى يتوفر حساب تاجر للمتجر والموافقة على الشروط.</div>
+  </div>`;
+}
+
 /* ---------- barcodes & labels ---------- */
 function barcodeSVG(value, opts){
   const o = Object.assign({format:'CODE128', width:1.6, height:42, displayValue:true, fontSize:12, margin:0, background:'#ffffff', lineColor:'#000000'}, opts||{});
@@ -724,7 +751,7 @@ function moreHTML(){
     <div class="screenhead"><h1>المزيد</h1></div>
     <div class="card">
       <div class="row"><div class="t"><div class="n">سند — المخزون ونقطة البيع</div><div class="s">نسخة ${(window.SandNative&&window.SandNative.version)?window.SandNative.version():APP_VERSION}</div></div><button class="btn" data-act="checkupdate">تحديث</button></div>
-      <div class="row"><div class="t"><div class="n">الخطة</div><div class="s">${esc(plan.name)} — كل الميزات مفتوحة</div></div><div class="v" style="color:var(--green)">مجاناً</div></div>
+      <div class="row" data-act="plans"><div class="t"><div class="n">الخطة</div><div class="s">${esc(plan.name)} — كل الميزات مفتوحة</div></div><div class="v" style="color:var(--green)">مجاناً</div></div>
       <div class="row"><div class="t"><div class="n">البيانات</div><div class="s">محفوظة على الجهاز، تعمل بدون إنترنت</div></div></div>
       <div class="row" data-act="nav" data-nav="report"><div class="t"><div class="n">تنبيهات المخزون</div><div class="s">${lowStockCount()?lowStockCount()+' صنف تحت حد التنبيه':'كل الأصناف فوق حد التنبيه'}</div></div><div class="v" style="color:${lowStockCount()?'var(--red)':'var(--green)'}">${lowStockCount()?'تنبيه':'سليم'}</div></div>
       <div class="row" data-act="printers"><div class="t"><div class="n">الطابعة الحرارية</div><div class="s">${esc(DB.setting('printer_address','') ? (DB.setting('printer_name','')||'طابعة مختارة') : 'لم يتم اختيار طابعة')}</div></div><div class="v">تغيير</div></div>
@@ -740,7 +767,7 @@ function moreHTML(){
 }
 
 /* ---------- render ---------- */
-const SCREENS = { sale:saleHTML, products:inventoryHTML, inventory:inventoryHTML, productform:productFormHTML, purchaseform:purchaseFormHTML, purchase:()=>purchaseHTML(S.purchaseId), supplierform:supplierFormHTML, invoices:financeHTML, finance:financeHTML, customers:financeHTML, credit:financeHTML, labels:labelsHTML, printers:printersHTML, customerform:customerFormHTML, customer:()=>customerHTML(S.customerId), invoice:()=>invoiceHTML(S.invoiceId), report:reportHTML, more:moreHTML, receipt:receiptHTML };
+const SCREENS = { sale:saleHTML, products:inventoryHTML, inventory:inventoryHTML, productform:productFormHTML, purchaseform:purchaseFormHTML, purchase:()=>purchaseHTML(S.purchaseId), supplierform:supplierFormHTML, invoices:financeHTML, finance:financeHTML, customers:financeHTML, credit:financeHTML, labels:labelsHTML, plans:plansHTML, printers:printersHTML, customerform:customerFormHTML, customer:()=>customerHTML(S.customerId), invoice:()=>invoiceHTML(S.invoiceId), report:reportHTML, more:moreHTML, receipt:receiptHTML };
 function render(){
   const tab = S.tab;
   document.querySelectorAll('.nav button').forEach(b=>b.classList.toggle('on', b.dataset.nav===tab || (tab==='receipt'&&b.dataset.nav==='sale') || (tab==='productform'&&b.dataset.nav==='products') || (tab==='invoice'&&b.dataset.nav==='invoices') || (['customers','credit','customerform','customer'].includes(tab)&&b.dataset.nav==='invoices')));
@@ -784,6 +811,8 @@ document.addEventListener('click', e=>{
     case 'invoice': S.invoiceId=id; S.tab='invoice'; render(); break;
     case 'repperiod': S.rep=id; render(); break;
     case 'labels': S.tab='labels'; render(); break;
+    case 'plans': S.tab='plans'; render(); break;
+    case 'paymob-off': toast('Paymob غير مفعّل بعد — يحتاج حساب تاجر وموافقة على الشروط'); break;
     case 'printers': S.tab='printers'; render(); break;
     case 'pickprinter': DB.setSetting('printer_address', id); DB.setSetting('printer_name', b.dataset.name||''); toast('تم اختيار الطابعة'); render(); break;
     case 'unpickprinter': DB.setSetting('printer_address',''); DB.setSetting('printer_name',''); render(); break;
