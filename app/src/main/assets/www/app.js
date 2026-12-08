@@ -10,7 +10,7 @@ window.addEventListener('unhandledrejection', e => {
   try { const r = e.reason; if(window.SandNative && window.SandNative.jsError) window.SandNative.jsError('promise: ' + ((r && (r.stack||r.message)) || r)); } catch(x){}
 });
 
-const APP_VERSION='0.31.0';
+const APP_VERSION='0.32.0';
 
 /* Any JavaScript failure is shown on screen instead of leaving a blank page. */
 function sandFatal(msg){
@@ -660,7 +660,7 @@ function segHTML(){
 }
 
 function inventoryHTML(){
-  const head = `<div class="screenhead"><h1>المخزون</h1>${S.invSub==='products'?`<button class="btn gold" data-act="newproduct">+ صنف جديد</button><button class="btn" data-act="nav" data-nav="stocktake">جرد</button><button class="btn" data-act="labels">ملصقات</button>`:''}${S.invSub==='purchases'?`<button class="btn gold" data-act="newpurchase">+ فاتورة شراء</button>`:''}${S.invSub==='suppliers'?`<button class="btn gold" data-act="newsupplier">+ مورد</button>`:''}</div>${segHTML()}`;
+  const head = `<div class="screenhead"><h1>المخزون</h1>${S.invSub==='products'?`<button class="btn gold" data-act="newproduct">+ صنف جديد</button><button class="btn" data-act="nav" data-nav="stocktake">جرد</button><button class="btn" data-act="labels">ملصقات</button>`:''}${S.invSub==='purchases'?`<button class="btn gold" data-act="newpurchase">+ فاتورة شراء</button>`:''}${S.invSub==='suppliers'?`<button class="btn gold" data-act="newsupplier">+ مورد</button><button class="btn" data-act="nav" data-nav="supplierprices">مقارنة</button>`:''}</div>${segHTML()}`;
   if(S.invSub==='purchases') return `<div class="scroll">${head}${purchasesListHTML()}</div>`;
   if(S.invSub==='orders') return `<div class="scroll">${head}${purchaseOrdersHTML()}</div>`;
   if(S.invSub==='suppliers') return `<div class="scroll">${head}${suppliersListHTML()}</div>`;
@@ -2127,6 +2127,35 @@ function delCurrency(i){
   render();
 }
 
+/* ---------- supplier price comparison ---------- */
+function supplierPrices(){
+  const rows = DB.all(`SELECT pi.name nm, COALESCE(p.supplier_id,'') sid, COALESCE(s.name,'بدون مورد') sname,
+      MIN(pi.cost) minc, MAX(pi.cost) maxc, MAX(p.created_at) last, SUM(pi.qty) q
+    FROM purchase_items pi JOIN purchases p ON p.id=pi.purchase_id LEFT JOIN suppliers s ON s.id=p.supplier_id
+    WHERE COALESCE(p.kind,'sale')<>'order' AND COALESCE(pi.cost,0)>0
+    GROUP BY pi.name, p.supplier_id ORDER BY pi.name, minc`);
+  const byName = {};
+  rows.forEach(r=>{ (byName[r.nm] = byName[r.nm] || []).push(r); });
+  return Object.keys(byName).map(nm=>({ name: nm, offers: byName[nm] }))
+    .sort((a,b)=> (b.offers.length - a.offers.length) || String(a.name).localeCompare(String(b.name)));
+}
+function supplierPricesHTML(){
+  const list = supplierPrices();
+  return `<div class="scroll">
+    <div class="screenhead"><h1>مقارنة أسعار الموردين</h1><button class="btn" data-act="nav" data-nav="more">رجوع</button></div>
+    ${list.length ? list.map(it=>{
+      const o = it.offers, b = o[0];
+      return `<div class="card" style="margin-bottom:10px">
+        <div class="row" style="border-bottom:0"><div class="t"><div class="n">${esc(it.name)}</div><div class="s">${o.length} مورد${o.length>1?' · الأرخص '+esc(b.sname):''}</div></div>
+          <div class="v" style="font-size:16px;color:var(--green)">${money(b.minc)}</div></div>
+        ${o.map((x,ix)=>`<div class="row"><div class="t"><div class="n">${esc(x.sname)}</div><div class="s">آخر شراء ${dt(x.last)} · ${Number(x.q)||0} وحدة</div></div>
+          <div class="v" style="color:${ix===0?'var(--green)':'var(--ink)'}">${money(x.minc)}</div></div>`).join('')}
+      </div>`;
+    }).join('') : `<div class="card"><div class="empty">مفيش فواتير شراء بعد — سجّل شراء من أكتر من مورد وارجع هنا تقارن</div></div>`}
+    <div class="muted" style="margin:0 2px 12px">المقارنة معمولة من فواتير الشراء اللي سجلتها، والأرخص فوق بالأخضر. الأرقام دي أقل سعر شراء من كل مورد.</div>
+  </div>`;
+}
+
 /* ---------- held carts (more than one customer at a time) ---------- */
 function heldCarts(){ return DB.all('SELECT * FROM held_carts ORDER BY created_at DESC'); }
 function heldTotal(h){ try { const items = JSON.parse(h.items||'[]'); return round2(items.reduce((s2,i)=> s2 + (Number(i.qty)||0)*(Number(i.price)||0) - (Number(i.disc)||0), 0)); } catch(e){ return 0; } }
@@ -2260,6 +2289,7 @@ function moreHTML(){
       <div class="row" data-act="nav" data-nav="stocktake"><div class="t"><div class="n">الجرد الفعلي</div><div class="s">عدّ الأصناف وسجّل الفرق كتسوية</div></div><div class="v">فتح</div></div>
       <div class="row" data-act="nav" data-nav="warehouses"><div class="t"><div class="n">المخازن</div><div class="s">مخازن متعددة وتحويل بينها</div></div><div class="v">${warehouses().length}</div></div>
       <div class="row" data-act="nav" data-nav="accounts"><div class="t"><div class="n">الصندوق والحسابات</div><div class="s">خزائن وحسابات بنكية وتحويل بينها</div></div><div class="v">${money(accountsTotal())}</div></div>
+      <div class="row" data-act="nav" data-nav="supplierprices"><div class="t"><div class="n">مقارنة أسعار الموردين</div><div class="s">${supplierPrices().length?supplierPrices().length+' صنف اتشرى من موردين':'لسه مفيش مشتريات'}</div></div><div class="v">فتح</div></div>
       <div class="row" data-act="nav" data-nav="visits"><div class="t"><div class="n">زيارات العملاء</div><div class="s">${visitsToday()?visitsToday()+' زيارة النهاردة':'مفيش زيارات النهاردة'}${visitsLate()?' · '+visitsLate()+' متأخرة':''}</div></div><div class="v" style="color:${visitsLate()?'var(--red)':'var(--muted)'}">${visitList('plan').length} مخططة</div></div>
       <div class="row" data-act="nav" data-nav="currencies"><div class="t"><div class="n">العملات</div><div class="s">${currencies().length?cur()+ ' + '+currencies().map(c=>c.code).join(', '):'عملة واحدة — '+cur()}</div></div><div class="v">${currencies().length} إضافية</div></div>
       <div class="row" data-act="taxset"><div class="t"><div class="n">الضريبة</div><div class="s">${taxRate()>0?'ضريبة '+taxRate()+'% على كل فاتورة':'مفيش ضريبة'}</div></div><div class="v">${taxRate()>0?taxRate()+'%':'تغيير'}</div></div>
@@ -2286,7 +2316,7 @@ function moreHTML(){
 }
 
 /* ---------- render ---------- */
-const SCREENS = { sale:saleHTML, products:inventoryHTML, inventory:inventoryHTML, productform:productFormHTML, purchaseform:purchaseFormHTML, purchase:()=>purchaseHTML(S.purchaseId), supplierform:supplierFormHTML, invoices:financeHTML, finance:financeHTML, customers:financeHTML, credit:financeHTML, labels:labelsHTML, plans:plansHTML, printers:printersHTML, customerform:customerFormHTML, customer:()=>customerHTML(S.customerId), invoice:()=>invoiceHTML(S.invoiceId), returnform:returnHTML, invoiceedit:invoiceEditHTML, expenses:expensesHTML, expenseform:expenseFormHTML, report:reportHTML, more:moreHTML, receipt:receiptHTML, accounts:accountsHTML, account:()=>accountHTML(S.accId), warehouses:warehousesHTML, warehouse:()=>warehouseHTML(S.whId), stocktake:stocktakeHTML, incomes:incomesHTML, incomeform:incomeFormHTML, quote:()=>quoteHTML(S.quoteId), purchaseorder:()=>purchaseOrderHTML(S.poId), currencies:currenciesHTML, visits:visitsHTML, visitform:visitFormHTML };
+const SCREENS = { sale:saleHTML, products:inventoryHTML, inventory:inventoryHTML, productform:productFormHTML, purchaseform:purchaseFormHTML, purchase:()=>purchaseHTML(S.purchaseId), supplierform:supplierFormHTML, invoices:financeHTML, finance:financeHTML, customers:financeHTML, credit:financeHTML, labels:labelsHTML, plans:plansHTML, printers:printersHTML, customerform:customerFormHTML, customer:()=>customerHTML(S.customerId), invoice:()=>invoiceHTML(S.invoiceId), returnform:returnHTML, invoiceedit:invoiceEditHTML, expenses:expensesHTML, expenseform:expenseFormHTML, report:reportHTML, more:moreHTML, receipt:receiptHTML, accounts:accountsHTML, account:()=>accountHTML(S.accId), warehouses:warehousesHTML, warehouse:()=>warehouseHTML(S.whId), stocktake:stocktakeHTML, incomes:incomesHTML, incomeform:incomeFormHTML, quote:()=>quoteHTML(S.quoteId), purchaseorder:()=>purchaseOrderHTML(S.poId), currencies:currenciesHTML, visits:visitsHTML, visitform:visitFormHTML, supplierprices:supplierPricesHTML };
 function render(){
   if(hideProfit() && ['expenses','expenseform','incomes','incomeform'].includes(S.tab)){ S.tab='more'; toast('الإيرادات والمصروفات للمالك فقط'); }
   const tab = S.tab;
