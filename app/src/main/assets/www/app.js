@@ -1,17 +1,16 @@
-/* SAND POS — first working version.
-   APP_VERSION must match android/app/build.gradle.kts versionName. */
-const APP_VERSION='0.2.0';
-   Screens: sale, products (+form), invoices (+detail), one report, more.
+/* SAND POS — local-first POS and inventory.
+   APP_VERSION must match android/app/build.gradle.kts versionName.
+   Screens: sale, products, purchases, suppliers, customers, credit, invoices, reports, more.
    All data local (SQLite in IndexedDB). Features gated through Plan.on(flag). */
-
-const S = { tab:'sale', cart:[], cat:'all', q:'', form:null, invoiceId:null, lastInvoice:null, payOpen:false, method:'cash', invSub:'products', pform:null, sform:null, purchaseId:null };
+const APP_VERSION='0.3.0';
+const S = { tab:'sale', cart:[], cat:'all', q:'', form:null, invoiceId:null, lastInvoice:null, payOpen:false, method:'cash', invSub:'products', pform:null, sform:null, purchaseId:null, finSub:'invoices', creditId:'', payNow:'', customerId:null, custForm:null, payCustomer:null };
 const $ = s => document.querySelector(s);
 const esc = s => String(s==null?'':s).replace(/[&<>"']/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const fmt = n => (Math.round((Number(n)||0)*100)/100).toFixed(2);
 const money = n => `<span class="amt">${fmt(n)}</span><span class="cur">ج.م</span>`;
 const cur = () => DB.setting('currency','ج.م');
 const dt = iso => { const d=new Date(iso); const p=n=>String(n).padStart(2,'0'); return `<span dir="ltr" style="unicode-bidi:isolate">${p(d.getDate())}/${p(d.getMonth()+1)} ${p(d.getHours())}:${p(d.getMinutes())}</span>`; };
-const METHODS = { cash:'نقدي', card:'بطاقة', wallet:'محفظة', bank:'بنك' };
+const METHODS = { cash:'نقدي', card:'بطاقة', wallet:'محفظة', bank:'بنك', credit:'آجل' };
 const ICON_BOX = `<svg viewBox="0 0 24 24" width="30" height="30" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7.5 12 3l9 4.5v9L12 21 3 16.5v-9Z"/><path d="M3 7.5 12 12l9-4.5M12 12v9"/></svg>`;
 const ICON_SEARCH = `<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>`;
 const ICON_MIC = `<svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>`;
@@ -99,6 +98,10 @@ function renderSheet(){
     <h3>اختر طريقة الدفع ثم أكد</h3>
     <div class="paytotal"><div class="val">${fmt(cartTotal())}</div><span class="cur">${cur()}</span></div>
     <div class="methods">${Object.entries(METHODS).map(([k,v])=>`<button class="method ${S.method===k?'on':''}" data-act="method" data-id="${k}">${v}</button>`).join('')}</div>
+    ${S.method==='credit'?`<div class="creditbox">
+      <div class="field"><label>العميل</label><select id="cr_customer">${['<option value="">اختر العميل</option>'].concat(DB.all('SELECT id,name,balance FROM customers ORDER BY name').map(c=>`<option value="${c.id}" ${S.creditId===c.id?'selected':''}>${esc(c.name)}${Number(c.balance)>0?' — عليه '+fmt(c.balance):''}</option>`)).join('')}</select></div>
+      <div class="field"><label>المدفوع الآن (الباقي على الحساب)</label><input id="cr_paid" type="number" inputmode="decimal" min="0" value="${esc(S.payNow)}" placeholder="0"></div>
+    </div>`:''}
     <button class="paybtn" data-act="confirmpay">تأكيد الدفع</button>
     <button class="btn" style="width:100%;justify-content:center;margin-top:8px" data-act="closesheet">رجوع</button>
   </div>`;
@@ -108,8 +111,16 @@ function doPay(){
   const total = cartTotal();
   const num = Number(DB.setting('invoice_seq','1'));
   const id = DB.uuid(), at = DB.now();
-  DB.run('INSERT INTO invoices(id,number,kind,total,paid,pay_method,status,created_at,device) VALUES(?,?,?,?,?,?,?,?,?)',
-    [id, num, 'sale', total, total, S.method, 'paid', at, DB.deviceId()]);
+  let method = S.method, paid = total, status = 'paid', customerId = '', due = 0;
+  if(method==='credit'){
+    customerId = S.creditId || '';
+    if(!customerId){ toast('اختر العميل أولاً'); return; }
+    paid = Math.max(0, Math.min(total, Number(S.payNow||0) || 0));
+    due = Math.round((total - paid)*100)/100;
+    status = due<=0 ? 'paid' : (paid>0 ? 'partial' : 'credit');
+  }
+  DB.run('INSERT INTO invoices(id,number,kind,customer_id,total,paid,pay_method,status,due,created_at,device) VALUES(?,?,?,?,?,?,?,?,?,?,?)',
+    [id, num, 'sale', customerId, total, paid, method, status, due, at, DB.deviceId()]);
   S.cart.forEach(i=>{
     DB.run('INSERT INTO invoice_items(id,invoice_id,product_id,name,qty,price,cost,total) VALUES(?,?,?,?,?,?,?,?)',
       [DB.uuid(), id, i.product_id, i.name, i.qty, i.price, i.cost, i.qty*i.price]);
@@ -117,7 +128,11 @@ function doPay(){
     DB.logChange('product', i.product_id, 'stock_out', { qty:i.qty, invoice:num });
   });
   DB.setSetting('invoice_seq', num+1);
-  DB.logChange('invoice', id, 'create', { number:num, total, method:S.method });
+  if(customerId && due>0){
+    DB.run('UPDATE customers SET balance=balance+? WHERE id=?',[due, customerId]);
+    DB.logChange('customer', customerId, 'credit_charge', { invoice:num, amount:due });
+  }
+  DB.logChange('invoice', id, 'create', { number:num, total, method, status, due });
   S.cart = []; S.payOpen = false; S.lastInvoice = id; S.tab='receipt';
   render();
 }
@@ -139,7 +154,9 @@ function receiptHTML(){
       ${items.map(it=>`<div class="r-line"><span>${it.qty} × ${esc(it.name)}</span><span>${fmt(it.total)}</span></div>`).join('')}
       <div class="r-sep"></div>
       <div class="r-tot"><span>الإجمالي</span><span>${fmt(inv.total)} ${cur()}</span></div>
-      <div class="r-line" style="color:#846c4c"><span>${METHODS[inv.pay_method]||''}</span><span>مدفوع</span></div>
+      <div class="r-line" style="color:#846c4c"><span>${METHODS[inv.pay_method]||''}</span><span>${inv.status==='paid'?'مدفوع':(Number(inv.paid)>0?'مدفوع '+fmt(inv.paid):'غير مدفوع')}</span></div>
+      ${Number(inv.due)>0?`<div class="r-line" style="color:var(--red)"><span>الباقي على الحساب</span><span>${fmt(inv.due)} ${cur()}</span></div>`:''}
+      ${inv.customer_id?`<div class="r-line"><span>العميل</span><span>${esc((DB.one('SELECT name FROM customers WHERE id=?',[inv.customer_id])||{}).name||'')}</span></div>`:''}
       <div class="barcode"></div>
       <div class="center muted" style="font-size:10px">شكراً لتعاملكم معنا</div>
     </div>
@@ -225,16 +242,13 @@ function saveProduct(id){
 }
 
 /* ---------- invoices ---------- */
-function invoicesHTML(){
-  const list = DB.all('SELECT * FROM invoices ORDER BY created_at DESC LIMIT 50');
+function invoicesListHTML(){
+  const list = DB.all(`SELECT i.*, c.name AS customer FROM invoices i LEFT JOIN customers c ON c.id=i.customer_id ORDER BY i.created_at DESC LIMIT 50`);
   const rows = list.map(i=>`<div class="row" data-act="invoice" data-id="${i.id}">
-      <div class="t"><div class="n">فاتورة #${i.number}</div><div class="s">${dt(i.created_at)} · ${METHODS[i.pay_method]||''}</div></div>
+      <div class="t"><div class="n">فاتورة #${i.number}${i.customer?' · '+esc(i.customer):''}</div><div class="s">${dt(i.created_at)} · ${METHODS[i.pay_method]||''}${Number(i.due)>0?' · باقي '+fmt(i.due):''}</div></div>
       <div class="v">${money(i.total)}</div>
     </div>`).join('') || `<div class="empty">لا توجد فواتير بعد</div>`;
-  return `<div class="scroll">
-    <div class="screenhead"><h1>الفواتير</h1></div>
-    <div class="card" style="padding:2px 14px">${rows}</div>
-  </div>`;
+  return `<div class="card" style="padding:2px 14px;margin-top:10px">${rows}</div>`;
 }
 
 function invoiceHTML(id){
@@ -383,11 +397,133 @@ function reportHTML(){
       <div class="card"><div class="k">إجمالي المبيعات</div><div class="num">${fmt(day.t)}<span class="cur">${cur()}</span></div></div>
     </div>
     ${Plan.on('reports.profit') ? `<div class="card"><div class="k" style="font-size:11px;color:var(--muted)">ربح اليوم</div><div class="num" style="font-size:22px;font-weight:800;display:flex;gap:4px;align-items:baseline">${fmt(prof.p)}<span class="cur">${cur()}</span></div></div>` : ''}
+    ${Plan.on('reports.credit') ? `<div class="card" style="margin-top:10px"><div class="k" style="font-size:11px;color:var(--muted)">إجمالي الآجل على العملاء</div><div class="num" style="font-size:22px;font-weight:800;display:flex;gap:4px;align-items:baseline">${fmt(DB.one('SELECT COALESCE(SUM(balance),0) t FROM customers').t)}<span class="cur">${cur()}</span></div></div>` : ''}
     <div class="sec-title">الأكثر بيعاً</div>
     <div class="card" style="padding:2px 14px">${top.map(t=>`<div class="row"><div class="t"><div class="n">${esc(t.name)}</div><div class="s">${Number(t.q)} وحدة</div></div><div class="v">${money(t.t)}</div></div>`).join('') || `<div class="empty">لا مبيعات بعد</div>`}</div>
     <div class="sec-title">أصناف تحتاج طلب</div>
     <div class="card" style="padding:2px 14px">${low.map(p=>`<div class="row"><div class="t"><div class="n">${esc(p.name)}</div><div class="s">الحد ${Number(p.min_stock)}</div></div><div class="v" style="color:var(--red)">${Number(p.stock)}</div></div>`).join('') || `<div class="empty">كل الأصناف فوق حد التنبيه</div>`}</div>
   </div>`;
+}
+
+
+/* ---------- customers & credit ---------- */
+function customers(){
+  return DB.all('SELECT * FROM customers ORDER BY balance DESC, name');
+}
+function financeHTML(){
+  const seg = [['invoices','الفواتير'],['customers','العملاء'],['credit','الآجل']];
+  const btn = S.finSub==='customers' ? `<button class="btn gold" data-act="newcustomer">+ عميل</button>` : '';
+  const head = `<div class="screenhead"><h1>المالية</h1>${btn}</div>
+    <div class="seg">${seg.map(([k,v])=>`<button class="seg-b ${S.finSub===k?'on':''}" data-act="finsub" data-id="${k}">${v}</button>`).join('')}</div>`;
+  if(S.finSub==='customers') return `<div class="scroll">${head}${customersListHTML()}</div>`;
+  if(S.finSub==='credit') return `<div class="scroll">${head}${creditHTML()}</div>`;
+  return `<div class="scroll">${head}${invoicesListHTML()}</div>`;
+}
+
+function customersListHTML(){
+  const list = customers();
+  const rows = list.map(c=>`<div class="row" data-act="customer" data-id="${c.id}">
+      <div class="t"><div class="n">${esc(c.name)}</div><div class="s">${esc(c.phone||'بدون رقم')}</div></div>
+      <div class="v" style="color:${Number(c.balance)>0?'var(--red)':'var(--muted)'}">${Number(c.balance)>0?money(c.balance):'لا عليه شيء'}</div>
+    </div>`).join('') || `<div class="empty">لا يوجد عملاء</div>`;
+  return `<div class="card" style="padding:2px 14px">${rows}</div>
+    <div class="muted" style="margin-top:10px">${list.length} عميل · الأحمر مبلغ على العميل لم يُسدَّد بعد</div>`;
+}
+
+function creditHTML(){
+  const tot = DB.one(`SELECT COALESCE(SUM(balance),0) t, COUNT(*) n FROM customers WHERE balance>0`);
+  const list = DB.all('SELECT * FROM customers WHERE balance>0 ORDER BY balance DESC');
+  const rows = list.map(c=>`<div class="row" data-act="customer" data-id="${c.id}">
+      <div class="t"><div class="n">${esc(c.name)}</div><div class="s">${esc(c.phone||'')}</div></div>
+      <div class="v" style="color:var(--red)">${money(c.balance)}</div>
+    </div>`).join('') || `<div class="empty">لا يوجد آجل على أي عميل</div>`;
+  return `<div class="stat">
+      <div class="card"><div class="k">إجمالي الآجل</div><div class="num">${fmt(tot.t)}<span class="cur">${cur()}</span></div></div>
+      <div class="card"><div class="k">عدد العملاء</div><div class="num">${tot.n}</div></div>
+    </div>
+    <div class="sec-title">المبالغ المستحقة</div>
+    <div class="card" style="padding:2px 14px">${rows}</div>`;
+}
+
+function customerFormHTML(){
+  const c = S.custForm || {};
+  const isNew = !c.id;
+  return `<div class="scroll">
+    <div class="screenhead"><h1>${isNew?'عميل جديد':'تعديل العميل'}</h1><button class="btn" data-act="nav" data-nav="customers">رجوع</button></div>
+    <div class="card">
+      <div class="field"><label>الاسم</label><input id="cu_name" value="${esc(c.name||'')}" placeholder="اسم العميل"></div>
+      <div class="field"><label>الهاتف</label><input id="cu_phone" inputmode="tel" value="${esc(c.phone||'')}" placeholder="01xxxxxxxxx"></div>
+      <div class="field"><label>ملاحظة</label><input id="cu_note" value="${esc(c.note||'')}" placeholder="اختياري"></div>
+      ${isNew?`<div class="field"><label>رصيد افتتاحي (مبلغ على العميل)</label><input id="cu_balance" type="number" inputmode="decimal" value="0"></div>`:''}
+    </div>
+    <button class="btn gold" style="width:100%;justify-content:center;margin-top:10px" data-act="savecustomer" data-id="${c.id||''}">حفظ</button>
+  </div>`;
+}
+
+function saveCustomer(id){
+  const name = ($('#cu_name').value||'').trim();
+  if(!name){ toast('اكتب اسم العميل'); return; }
+  const phone = ($('#cu_phone').value||'').trim();
+  const note = ($('#cu_note').value||'').trim();
+  if(id){
+    DB.run('UPDATE customers SET name=?, phone=?, note=? WHERE id=?',[name,phone,note,id]);
+    DB.logChange('customer', id, 'update', { name, phone });
+    toast('تم تحديث العميل');
+    S.tab='customer'; S.customerId=id;
+  } else {
+    const nid = DB.uuid();
+    const bal = Math.max(0, Number($('#cu_balance').value||0) || 0);
+    DB.run('INSERT INTO customers(id,name,phone,balance,note,created_at) VALUES(?,?,?,?,?,?)',[nid,name,phone,bal,note,DB.now()]);
+    DB.logChange('customer', nid, 'create', { name, phone, balance:bal });
+    toast('تم إضافة العميل');
+    S.tab='customer'; S.customerId=nid;
+  }
+  render();
+}
+
+function customerHTML(id){
+  const c = DB.one('SELECT * FROM customers WHERE id=?',[id]);
+  if(!c) return customersListHTML();
+  const invs = DB.all(`SELECT * FROM invoices WHERE customer_id=? AND (due>0 OR pay_method='credit') ORDER BY created_at DESC`, [id]);
+  const pays = DB.all('SELECT * FROM customer_payments WHERE customer_id=? ORDER BY created_at DESC', [id]);
+  const moves = [
+    ...invs.map(i=>({at:i.created_at, kind:'invoice', label:'فاتورة #'+i.number+(Number(i.paid)>0?' (دفع '+fmt(i.paid)+')':''), amount:Number(i.due)||0})),
+    ...pays.map(p=>({at:p.created_at, kind:'payment', label:'دفعة'+(p.note?' — '+p.note:''), amount:-Number(p.amount)}))
+  ].sort((a,b)=>String(b.at).localeCompare(String(a.at)));
+  return `<div class="scroll">
+    <div class="screenhead"><h1>${esc(c.name)}</h1><button class="btn" data-act="nav" data-nav="customers">رجوع</button></div>
+    <div class="card">
+      <div class="row"><div class="t"><div class="n">المستحق على العميل</div><div class="s">${esc(c.phone||'بدون رقم')}</div></div>
+        <div class="v" style="font-size:18px;color:${Number(c.balance)>0?'var(--red)':'var(--green)'}">${money(c.balance)}</div></div>
+    </div>
+    <div style="display:flex;gap:10px;margin-top:10px">
+      <button class="btn gold" style="flex:1;justify-content:center" data-act="editcustomer" data-id="${c.id}">تعديل البيانات</button>
+      <button class="btn" style="flex:1;justify-content:center" data-act="openpay" data-id="${c.id}">تسجيل دفعة</button>
+    </div>
+    ${S.payCustomer===c.id?`<div class="card" style="margin-top:10px">
+      <div class="field"><label>المبلغ المدفوع</label><input id="pay_amt" type="number" inputmode="decimal" placeholder="0"></div>
+      <div class="field"><label>ملاحظة</label><input id="pay_note" placeholder="اختياري"></div>
+      <button class="btn gold" style="width:100%;justify-content:center" data-act="savepayment" data-id="${c.id}">تأكيد الدفعة</button>
+    </div>`:''}
+    <div class="sec-title">كشف الحساب</div>
+    <div class="card" style="padding:2px 14px">
+      ${moves.map(m=>`<div class="row"><div class="t"><div class="n">${esc(m.label)}</div><div class="s">${dt(m.at)}</div></div>
+        <div class="v" style="color:${m.amount>0?'var(--red)':'var(--green)'}">${m.amount>0?money(m.amount):money(-m.amount)}</div></div>`).join('') || `<div class="empty">لا حركات على هذا الحساب</div>`}
+    </div>
+  </div>`;
+}
+
+function savePayment(id){
+  const amt = Number(($('#pay_amt')||{}).value||0);
+  if(!(amt>0)){ toast('اكتب مبلغ صحيح'); return; }
+  const note = (($('#pay_note')||{}).value||'').trim();
+  const pid = DB.uuid();
+  DB.run('INSERT INTO customer_payments(id,customer_id,amount,note,created_at,device) VALUES(?,?,?,?,?,?)',[pid,id,amt,note,DB.now(),DB.deviceId()]);
+  DB.run('UPDATE customers SET balance=balance-? WHERE id=?',[amt,id]);
+  DB.logChange('customer', id, 'payment', { amount:amt, note });
+  S.payCustomer=null;
+  toast('تم تسجيل الدفعة');
+  render();
 }
 
 /* ---------- more ---------- */
@@ -406,15 +542,15 @@ function moreHTML(){
       <button class="btn" style="flex:1;justify-content:center" data-act="restore">استعادة</button>
     </div>
     <div class="sec-title">الشاشات القادمة</div>
-    <div class="card"><div class="muted">المشتريات، العملاء، الآجل، التقارير المتقدمة، الباركود والملصقات، الطباعة الحرارية، الذكاء الاصطناعي، الخطط والاشتراك.</div></div>
+    <div class="card"><div class="muted">التقارير المتقدمة، الباركود والملصقات، الطباعة الحرارية، الذكاء الاصطناعي، الخطط والاشتراك.</div></div>
   </div>`;
 }
 
 /* ---------- render ---------- */
-const SCREENS = { sale:saleHTML, products:inventoryHTML, inventory:inventoryHTML, productform:productFormHTML, purchaseform:purchaseFormHTML, purchase:()=>purchaseHTML(S.purchaseId), supplierform:supplierFormHTML, invoices:invoicesHTML, invoice:()=>invoiceHTML(S.invoiceId), report:reportHTML, more:moreHTML, receipt:receiptHTML };
+const SCREENS = { sale:saleHTML, products:inventoryHTML, inventory:inventoryHTML, productform:productFormHTML, purchaseform:purchaseFormHTML, purchase:()=>purchaseHTML(S.purchaseId), supplierform:supplierFormHTML, invoices:financeHTML, finance:financeHTML, customers:financeHTML, credit:financeHTML, customerform:customerFormHTML, customer:()=>customerHTML(S.customerId), invoice:()=>invoiceHTML(S.invoiceId), report:reportHTML, more:moreHTML, receipt:receiptHTML };
 function render(){
   const tab = S.tab;
-  document.querySelectorAll('.nav button').forEach(b=>b.classList.toggle('on', b.dataset.nav===tab || (tab==='receipt'&&b.dataset.nav==='sale') || (tab==='productform'&&b.dataset.nav==='products') || (tab==='invoice'&&b.dataset.nav==='invoices')));
+  document.querySelectorAll('.nav button').forEach(b=>b.classList.toggle('on', b.dataset.nav===tab || (tab==='receipt'&&b.dataset.nav==='sale') || (tab==='productform'&&b.dataset.nav==='products') || (tab==='invoice'&&b.dataset.nav==='invoices') || (['customers','credit','customerform','customer'].includes(tab)&&b.dataset.nav==='invoices')));
   $('#view').innerHTML = (SCREENS[tab]||saleHTML)();
   const badge = $('#cartBadge'); const c = cartCount();
   badge.hidden = c===0; badge.textContent = c;
@@ -423,7 +559,7 @@ function render(){
 
 document.addEventListener('click', e=>{
   const b = e.target.closest('[data-act],[data-nav]'); if(!b) return;
-  if(b.dataset.nav){ S.tab = b.dataset.nav; S.q=''; if(S.tab!=='productform') S.form=null; if(S.tab==='inventory') S.tab='products'; render(); return; }
+  if(b.dataset.nav){ S.tab = b.dataset.nav; S.q=''; if(S.tab!=='productform') S.form=null; if(S.tab==='inventory') S.tab='products'; if(S.tab==='invoices') S.tab='finance'; if(S.tab==='finance') S.finSub='invoices'; render(); return; }
   const act = b.dataset.act, id = b.dataset.id;
   switch(act){
     case 'cat': S.cat=id; render(); break;
@@ -452,6 +588,13 @@ document.addEventListener('click', e=>{
     case 'editproduct': S.form = DB.one('SELECT * FROM products WHERE id=?',[id]); S.tab='productform'; render(); break;
     case 'saveproduct': saveProduct(id||''); break;
     case 'invoice': S.invoiceId=id; S.tab='invoice'; render(); break;
+    case 'finsub': S.finSub=id; S.tab = id==='invoices'?'finance':(id==='customers'?'customers':'credit'); render(); break;
+    case 'newcustomer': S.custForm={}; S.tab='customerform'; render(); break;
+    case 'editcustomer': S.custForm = DB.one('SELECT * FROM customers WHERE id=?',[id]); S.tab='customerform'; render(); break;
+    case 'savecustomer': saveCustomer(id||''); break;
+    case 'customer': S.customerId=id; S.payCustomer=null; S.tab='customer'; render(); break;
+    case 'openpay': S.payCustomer=id; render(); break;
+    case 'savepayment': savePayment(id); break;
     case 'backup': downloadBackup(); break;
     case 'restore': pickRestore(); break;
     case 'do-update':
@@ -465,9 +608,11 @@ document.addEventListener('click', e=>{
   }
 });
 document.addEventListener('change', e=>{
+  if(e.target.id==='cr_customer'){ S.creditId = e.target.value; renderSheet(); }
   if(e.target.id==='pf_product'){ const p=DB.one('SELECT * FROM products WHERE id=?',[e.target.value]); if(p){ const c=document.getElementById('pf_cost'); if(c) c.value=p.cost; } }
 });
 document.addEventListener('input', e=>{
+  if(e.target.id==='cr_paid'){ S.payNow = e.target.value; }
   if(e.target.id==='q'){ S.q = e.target.value; const g=$('#grid'); if(g) g.innerHTML = gridHTML(); }
   if(e.target.id==='pq'){ S.q = e.target.value; render(); const el=document.getElementById('pq'); if(el){ el.focus(); el.setSelectionRange(el.value.length, el.value.length);} }
 });

@@ -32,12 +32,14 @@ const DB = (function(){
   CREATE TABLE IF NOT EXISTS products(id TEXT PRIMARY KEY, name TEXT, barcode TEXT, category_id TEXT, unit TEXT,
     price REAL DEFAULT 0, cost REAL DEFAULT 0, stock REAL DEFAULT 0, min_stock REAL DEFAULT 0,
     created_at TEXT, updated_at TEXT);
-  CREATE TABLE IF NOT EXISTS customers(id TEXT PRIMARY KEY, name TEXT, phone TEXT, balance REAL DEFAULT 0);
+  CREATE TABLE IF NOT EXISTS customers(id TEXT PRIMARY KEY, name TEXT, phone TEXT, balance REAL DEFAULT 0, note TEXT, created_at TEXT);
   CREATE TABLE IF NOT EXISTS invoices(id TEXT PRIMARY KEY, number INTEGER, kind TEXT DEFAULT 'sale', customer_id TEXT,
     total REAL DEFAULT 0, paid REAL DEFAULT 0, pay_method TEXT, status TEXT DEFAULT 'paid',
     note TEXT, created_at TEXT, device TEXT);
   CREATE TABLE IF NOT EXISTS invoice_items(id TEXT PRIMARY KEY, invoice_id TEXT, product_id TEXT, name TEXT,
     qty REAL, price REAL, cost REAL, total REAL);
+  CREATE TABLE IF NOT EXISTS customer_payments(id TEXT PRIMARY KEY, customer_id TEXT, amount REAL DEFAULT 0,
+    note TEXT, created_at TEXT, device TEXT);
   CREATE TABLE IF NOT EXISTS suppliers(id TEXT PRIMARY KEY, name TEXT, phone TEXT, note TEXT, balance REAL DEFAULT 0, created_at TEXT);
   CREATE TABLE IF NOT EXISTS purchases(id TEXT PRIMARY KEY, number INTEGER, supplier_id TEXT, total REAL DEFAULT 0,
     paid REAL DEFAULT 0, status TEXT DEFAULT 'paid', note TEXT, created_at TEXT, device TEXT);
@@ -47,7 +49,15 @@ const DB = (function(){
   CREATE INDEX IF NOT EXISTS ix_inv_created ON invoices(created_at);
   CREATE INDEX IF NOT EXISTS ix_pitems ON purchase_items(purchase_id);
   CREATE INDEX IF NOT EXISTS ix_pur_created ON purchases(created_at);
+  CREATE INDEX IF NOT EXISTS ix_cpay_cust ON customer_payments(customer_id);
+  CREATE INDEX IF NOT EXISTS ix_inv_cust ON invoices(customer_id);
   `;
+
+  /* Old installs already have these tables without the newer columns; add them once. */
+  function ensureColumn(table, col, decl){
+    try { const cols = all('PRAGMA table_info('+table+')').map(c=>c.name); if(!cols.includes(col)) run('ALTER TABLE '+table+' ADD COLUMN '+col+' '+decl); }
+    catch(e){ console.error('migrate', table, col, e); }
+  }
 
   function seed(){
     const cats = [['بقالة','grocery'],['مشروبات','drinks'],['عناية','care'],['منزل','home']];
@@ -76,6 +86,14 @@ const DB = (function(){
     run('INSERT INTO suppliers(id,name,phone,note,balance,created_at) VALUES(?,?,?,?,?,?)',[sup1,'مورد الجملة - العتبة','01000000001','مواد غذائية',0,now()]);
     run('INSERT INTO suppliers(id,name,phone,note,balance,created_at) VALUES(?,?,?,?,?,?)',[sup2,'شركة المشروبات','01000000002','مشروبات وعصائر',0,now()]);
     setSetting('purchase_seq','1');
+    seedCustomers();
+  }
+
+  function seedCustomers(){
+    const rows = [['أحمد فتحي','01011112222'],['منى سعيد','01033334444'],['بقالة النور','01055556666']];
+    rows.forEach(([name,phone])=>{
+      run('INSERT INTO customers(id,name,phone,balance,note,created_at) VALUES(?,?,?,?,?,?)',[uuid(),name,phone,0,'',now()]);
+    });
   }
 
   async function init(){
@@ -84,8 +102,12 @@ const DB = (function(){
     const bytes = await loadBytes();
     db = bytes ? new SQL.Database(new Uint8Array(bytes)) : new SQL.Database();
     db.exec(SCHEMA);
+    ensureColumn('customers','note','TEXT');
+    ensureColumn('customers','created_at','TEXT');
+    ensureColumn('invoices','due','REAL DEFAULT 0');
     const seeded = one('SELECT COUNT(*) c FROM products');
     if(!bytes || !seeded || !seeded.c){ seed(); }
+    else { const cc = one('SELECT COUNT(*) c FROM customers'); if(!cc || !cc.c) seedCustomers(); }
     await saveBytes(db.export());
     ready = true;
     return true;

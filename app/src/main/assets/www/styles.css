@@ -158,3 +158,5 @@ input,select{font-family:inherit;font-size:14px;color:var(--brown)}
 .seg-b{flex:1;height:34px;border-radius:9px;font-size:12px;font-weight:700;color:var(--brown2)}
 .seg-b.on{background:var(--card);color:var(--brown);box-shadow:0 1px 5px rgba(43,26,8,.10)}
 input[type=checkbox]{accent-color:var(--gold);width:22px;height:22px}
+.methods .method:last-child:nth-child(odd){grid-column:1/-1}
+.creditbox{margin:6px 0 2px}
