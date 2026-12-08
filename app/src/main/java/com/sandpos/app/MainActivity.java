@@ -372,6 +372,20 @@ public class MainActivity extends Activity {
             }).start();
         }
 
+        @JavascriptInterface public void printRaw(final String address, final String base64, final String callback) {
+            if (address == null || address.isEmpty()) { printResult(callback, "no-printer"); return; }
+            new Thread(() -> {
+                String res;
+                try {
+                    byte[] body = android.util.Base64.decode(base64 == null ? "" : base64, android.util.Base64.DEFAULT);
+                    res = Printer.print(MainActivity.this, address, body);
+                } catch (Throwable t) {
+                    res = "error: " + t.getMessage();
+                }
+                printResult(callback, res);
+            }).start();
+        }
+
         private void printResult(final String cb, final String value) {
             if (cb == null || cb.isEmpty() || web == null) return;
             runOnUiThread(() -> {

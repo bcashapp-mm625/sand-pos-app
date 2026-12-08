@@ -2,7 +2,7 @@
    APP_VERSION must match android/app/build.gradle.kts versionName.
    Screens: sale, products, purchases, suppliers, customers, credit, invoices, reports, more.
    All data local (SQLite in IndexedDB). Features gated through Plan.on(flag). */
-const APP_VERSION='0.14.0';
+const APP_VERSION='0.15.0';
 
 /* Any JavaScript failure is shown on screen instead of leaving a blank page. */
 function sandFatal(msg){
@@ -586,9 +586,16 @@ window.SAND_PRINT_RESULT = function(res){
   else if(res==='no-printer') toast('اختر طابعة من المزيد أولاً');
   else toast('الطباعة لم تنجح: ' + res);
 };
-function printInvoice(){
+async function printInvoice(){
   const inv = DB.one('SELECT * FROM invoices WHERE id=?',[S.invoiceId]) || DB.one('SELECT * FROM invoices WHERE id=?',[S.lastInvoice]) || DB.one('SELECT * FROM invoices ORDER BY created_at DESC LIMIT 1');
   if(!inv){ toast('لا توجد فاتورة للطباعة'); return; }
+  const items = DB.all('SELECT * FROM invoice_items WHERE invoice_id=?',[inv.id]);
+  const cust = inv.customer_id ? DB.one('SELECT name FROM customers WHERE id=?',[inv.customer_id]) : null;
+  const arabic = hasArabic(DB.setting('shop_name','')) || items.some(i=>hasArabic(i.name)) || (cust && hasArabic(cust.name)) || hasArabic(DB.setting('printer_name',''));
+  if(window.SandNative && window.SandNative.printRaw && arabic){
+    const cv = await receiptCanvas(inv);
+    if(await sendRaster(cv, 'الفاتورة')) return;
+  }
   const addr = DB.setting('printer_address','');
   if(window.SandNative && window.SandNative.printText && addr){
     toast('جارٍ الطباعة على الطابعة');
@@ -596,6 +603,199 @@ function printInvoice(){
     return;
   }
   showPrint(receiptPrintHTML(inv));
+}
+
+
+/* ---------- raster (bitmap) printing: the only path that is safe for Arabic ---------- */
+const AR_RE = /[\u0600-\u06FF\u0750-\u077F\uFB50-\uFDFF\uFE70-\uFEFF]/;
+const hasArabic = v => AR_RE.test(String(v==null?'':v));
+
+function ensureFonts(){
+  try {
+    return Promise.all([
+      document.fonts.load('800 22px "Noto Kufi Arabic"'),
+      document.fonts.load('700 16px "Noto Kufi Arabic"'),
+      document.fonts.load('400 14px "Noto Kufi Arabic"')
+    ]);
+  } catch(e){ return Promise.resolve(); }
+}
+
+function svgImage(svg){
+  return new Promise((res, rej) => {
+    const img = new Image();
+    img.onload = () => res(img);
+    img.onerror = rej;
+    img.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
+  });
+}
+
+function dashed(ctx, y, W, PAD){
+  ctx.save();
+  ctx.strokeStyle = '#000'; ctx.lineWidth = 1; ctx.setLineDash([3,3]);
+  ctx.beginPath(); ctx.moveTo(PAD, y + 6); ctx.lineTo(W - PAD, y + 6); ctx.stroke();
+  ctx.restore();
+  return y + 14;
+}
+
+/* Draws a 58 mm receipt at 384 dots wide. The browser does the Arabic shaping and bidi here,
+   so the printer only ever receives a picture and cannot mangle the script. */
+async function receiptCanvas(inv){
+  await ensureFonts();
+  const W = 384, PAD = 12;
+  const cv = document.createElement('canvas');
+  cv.width = W; cv.height = 1400;
+  const ctx = cv.getContext('2d');
+  ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, W, cv.height);
+  ctx.fillStyle = '#000'; ctx.textBaseline = 'top'; ctx.direction = 'rtl';
+  const items = DB.all('SELECT * FROM invoice_items WHERE invoice_id=?', [inv.id]);
+  const cust = inv.customer_id ? DB.one('SELECT name FROM customers WHERE id=?', [inv.customer_id]) : null;
+  const shop = DB.setting('shop_name', 'متجر سند');
+  let y = 10;
+  ctx.textAlign = 'center';
+  ctx.font = '800 22px "Noto Kufi Arabic"'; ctx.fillText(shop, W/2, y); y += 36;
+  ctx.font = '600 15px "Noto Kufi Arabic"'; ctx.fillText('فاتورة رقم ' + inv.number, W/2, y); y += 26;
+  ctx.font = '400 13px "Noto Kufi Arabic"';
+  ctx.textAlign = 'right'; ctx.fillText(METHODS[inv.pay_method] || '', W - PAD, y);
+  ctx.textAlign = 'left'; ctx.fillText(fmtDateShort(inv.created_at), PAD, y); y += 22;
+  y = dashed(ctx, y, W, PAD);
+  items.forEach(it => {
+    ctx.textAlign = 'right'; ctx.font = '600 15px "Noto Kufi Arabic"'; ctx.fillText(it.name, W - PAD, y);
+    ctx.textAlign = 'left'; ctx.fillText(fmt(it.total), PAD, y); y += 22;
+    ctx.textAlign = 'right'; ctx.font = '400 12px "Noto Kufi Arabic"'; ctx.fillText(fmt(it.price) + ' × ' + it.qty, W - PAD, y); y += 22;
+  });
+  y = dashed(ctx, y, W, PAD);
+  const row = (label, value, size, bold) => {
+    ctx.font = (bold ? '800 ' : '400 ') + size + 'px "Noto Kufi Arabic"';
+    ctx.textAlign = 'right'; ctx.fillText(label, W - PAD, y);
+    ctx.textAlign = 'left'; ctx.fillText(value, PAD, y, Math.floor(W/2));
+    y += Math.round(size * 1.6) + 2;
+  };
+  row('الإجمالي', fmt(inv.total) + ' ' + cur(), 18, true);
+  if(Number(inv.due) > 0){
+    row('المدفوع', fmt(inv.paid) + ' ' + cur(), 14, false);
+    row('الباقي', fmt(inv.due) + ' ' + cur(), 16, true);
+  }
+  if(cust) row('العميل', cust.name, 14, false);
+  if(inv.note) row('ملاحظة', String(inv.note), 13, false);
+  y += 4;
+  try {
+    const img = await svgImage(barcodeSVG('INV' + inv.number, { width:1.6, height:44, displayValue:false, margin:0 }));
+    const bw = Math.min(W - 2*PAD, 320), bh = 56;
+    ctx.drawImage(img, (W - bw)/2, y, bw, bh); y += bh + 6;
+  } catch(e){ }
+  ctx.textAlign = 'center'; ctx.font = '400 13px "Noto Kufi Arabic"';
+  ctx.fillText('شكراً لتعاملكم معنا', W/2, y); y += 26;
+  const out = document.createElement('canvas');
+  out.width = W; out.height = Math.min(cv.height, Math.ceil(y));
+  out.getContext('2d').drawImage(cv, 0, 0);
+  return out;
+}
+
+/* One label per block, 384 dots wide, ~30 mm tall, barcode included. */
+async function labelsCanvas(){
+  await ensureFonts();
+  const W = 384, PAD = 12;
+  const shop = DB.setting('shop_name', 'متجر سند');
+  const prods = DB.all('SELECT * FROM products ORDER BY name').filter(pr => (S.labelQty[pr.id]||0) > 0);
+  const cards = [];
+  prods.forEach(pr => { for(let i=0;i<(S.labelQty[pr.id]||0);i++) cards.push(pr); });
+  const H = Math.max(1, cards.length) * 250 + 10;
+  const cv = document.createElement('canvas'); cv.width = W; cv.height = H;
+  const ctx = cv.getContext('2d');
+  ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, W, H);
+  ctx.fillStyle = '#000'; ctx.textBaseline = 'top'; ctx.direction = 'rtl';
+  let y = 8;
+  for(const pr of cards){
+    ctx.textAlign = 'center'; ctx.font = '600 13px "Noto Kufi Arabic"'; ctx.fillText(shop, W/2, y); y += 20;
+    ctx.font = '800 17px "Noto Kufi Arabic"'; ctx.fillText(pr.name, W/2, y); y += 26;
+    ctx.font = '800 22px "Noto Kufi Arabic"'; ctx.fillText(fmt(pr.price) + ' ' + cur(), W/2, y); y += 30;
+    if(pr.barcode){
+      try {
+        const img = await svgImage(barcodeSVG(pr.barcode, { width:1.5, height:52, fontSize:11, margin:0 }));
+        const bw = Math.min(W - 2*PAD, 330), bh = 62;
+        ctx.drawImage(img, (W - bw)/2, y, bw, bh);
+      } catch(e){ }
+    }
+    y += 78;
+    ctx.save(); ctx.strokeStyle = '#000'; ctx.setLineDash([2,4]);
+    ctx.beginPath(); ctx.moveTo(0, y - 4); ctx.lineTo(W, y - 4); ctx.stroke(); ctx.restore();
+  }
+  const out = document.createElement('canvas');
+  out.width = W; out.height = Math.max(1, y);
+  out.getContext('2d').drawImage(cv, 0, 0);
+  return out;
+}
+
+async function testCanvas(){
+  await ensureFonts();
+  const W = 384, PAD = 12;
+  const cv = document.createElement('canvas'); cv.width = W; cv.height = 300;
+  const ctx = cv.getContext('2d');
+  ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, W, cv.height);
+  ctx.fillStyle = '#000'; ctx.textBaseline = 'top'; ctx.direction = 'rtl'; ctx.textAlign = 'center';
+  let y = 12;
+  ctx.font = '800 22px "Noto Kufi Arabic"'; ctx.fillText(DB.setting('shop_name','متجر سند'), W/2, y); y += 34;
+  ctx.font = '600 16px "Noto Kufi Arabic"'; ctx.fillText('اختبار الطباعة', W/2, y); y += 28;
+  ctx.font = '400 14px "Noto Kufi Arabic"'; ctx.fillText(fmtDateShort(new Date().toISOString()), W/2, y); y += 26;
+  ctx.fillText('أ ب ت ث ج ح خ د ذ ر ز س ش ص ض ط ظ ع غ ف ق ك ل م ن ه و ي', W/2, y, W - 2*PAD); y += 26;
+  ctx.fillText('الأرقام ١٢٣٤٥٦٧٨٩٠ و 0123456789', W/2, y); y += 26;
+  const out = document.createElement('canvas'); out.width = W; out.height = y + 8;
+  out.getContext('2d').drawImage(cv, 0, 0);
+  return out;
+}
+
+/* Canvas -> ESC/POS: ESC @, then GS v 0 raster of the 1-bit image, then feeds. */
+function rasterBytes(canvas){
+  const W = canvas.width, H = canvas.height;
+  const data = canvas.getContext('2d').getImageData(0, 0, W, H).data;
+  const widthBytes = Math.ceil(W / 8);
+  const raster = new Uint8Array(widthBytes * H);
+  for(let y=0;y<H;y++){
+    for(let x=0;x<W;x++){
+      const i = (y*W + x) * 4;
+      const lum = data[i]*0.299 + data[i+1]*0.587 + data[i+2]*0.114;
+      if(lum < 140) raster[y*widthBytes + (x>>3)] |= (0x80 >> (x & 7));
+    }
+  }
+  const head = [0x1B, 0x40];
+  const gsv = [0x1D, 0x76, 0x30, 0x00, widthBytes & 0xff, (widthBytes >> 8) & 0xff, H & 0xff, (H >> 8) & 0xff];
+  const tail = [0x0A, 0x0A, 0x0A, 0x0A];
+  const out = new Uint8Array(head.length + gsv.length + raster.length + tail.length);
+  let o = 0;
+  out.set(head, o); o += head.length;
+  out.set(gsv, o); o += gsv.length;
+  out.set(raster, o); o += raster.length;
+  out.set(tail, o);
+  return out;
+}
+
+function toBase64(u8){
+  let s = ''; const chunk = 0x8000;
+  for(let i=0;i<u8.length;i+=chunk) s += String.fromCharCode.apply(null, u8.subarray(i, i + chunk));
+  return btoa(s);
+}
+
+function fmtDateShort(iso){
+  const d = new Date(iso), p = n => String(n).padStart(2,'0');
+  return p(d.getDate()) + '/' + p(d.getMonth()+1) + ' ' + p(d.getHours()) + ':' + p(d.getMinutes());
+}
+
+async function sendRaster(canvas, what){
+  const addr = DB.setting('printer_address','');
+  if(!(window.SandNative && window.SandNative.printRaw)){
+    toast('الطباعة المباشرة تعمل داخل التطبيق فقط');
+    return false;
+  }
+  if(!addr){ toast('اختر طابعة من المزيد أولاً'); return false; }
+  try {
+    const bytes = rasterBytes(canvas);
+    toast('جارٍ إرسال ' + what + ' للطابعة');
+    window.SandNative.printRaw(addr, toBase64(bytes), 'r');
+    return true;
+  } catch(e){
+    toast('تعذّر تجهيز الطباعة: ' + (e && e.message ? e.message : e));
+    return false;
+  }
 }
 
 /* ---------- thermal printer picker ---------- */
@@ -610,7 +810,7 @@ function printersHTML(){
     </div>`).join('');
   return `<div class="scroll">
     <div class="screenhead"><h1>الطابعة الحرارية</h1><button class="btn" data-act="nav" data-nav="more">رجوع</button></div>
-    <div class="card"><div class="muted">${window.SandNative && window.SandNative.printers ? 'اختَر طابعة مقترنة بالهاتف عبر البلوتوث.' : (window.SandNative && window.SandNative.printText) ? 'اختَر طابعة مقترنة بالهاتف عبر البلوتوث.' : 'الطباعة المباشرة على الطابعة الحرارية ستُضاف في تحديث قادم — حالياً تظهر معاينة الطباعة.'}</div></div>
+    <div class="card"><div class="muted">${window.SandNative && window.SandNative.printers ? 'اختَر طابعة مقترنة بالهاتف عبر البلوتوث. الفاتورة العربية تُطبع كصورة، فتخرج سليمة على أي طابعة.' : (window.SandNative && window.SandNative.printText) ? 'اختَر طابعة مقترنة بالهاتف عبر البلوتوث.' : 'الطباعة المباشرة على الطابعة الحرارية ستُضاف في تحديث قادم — حالياً تظهر معاينة الطباعة.'}</div></div>
     <div class="card" style="padding:2px 14px;margin-top:10px">${rows || `<div class="empty">لا طابعات مقترنة</div>`}</div>
     ${saved?`<button class="btn" style="width:100%;justify-content:center;margin-top:10px" data-act="unpickprinter">إلغاء اختيار الطابعة</button>`:''}
     <button class="btn gold" style="width:100%;justify-content:center;margin-top:10px" data-act="testprint">طباعة تجريبية</button>
@@ -818,6 +1018,10 @@ document.addEventListener('click', e=>{
     case 'unpickprinter': DB.setSetting('printer_address',''); DB.setSetting('printer_name',''); render(); break;
     case 'testprint': {
       const addr2 = DB.setting('printer_address','');
+      if(window.SandNative && window.SandNative.printRaw && addr2){
+        testCanvas().then(cv => sendRaster(cv, 'الاختبار'));
+        break;
+      }
       if(window.SandNative && window.SandNative.printText && addr2){
         window.SandNative.printText(addr2, DB.setting('shop_name','متجر سند') + '\nاختبار الطباعة\n' + new Date().toLocaleString('ar-EG'), 'r');
       } else { showPrint('<div class="rcp"><div class="rcp-shop">'+esc(DB.setting('shop_name','متجر سند'))+'</div><div class="rcp-sub">اختبار الطباعة</div></div>'); }
@@ -827,6 +1031,10 @@ document.addEventListener('click', e=>{
     case 'labelclear': S.labelQty={}; render(); break;
     case 'labelpreview': {
       const a3 = DB.setting('printer_address','');
+      if(window.SandNative && window.SandNative.printRaw && a3 && Object.values(S.labelQty).some(v=>v>0)){
+        labelsCanvas().then(cv => sendRaster(cv, 'الملصقات'));
+        break;
+      }
       if(window.SandNative && window.SandNative.printText && a3){
         const prods2 = DB.all('SELECT * FROM products ORDER BY name').filter(pr2=>(S.labelQty[pr2.id]||0)>0);
         const lines=[]; prods2.forEach(pr2=>{ for(let i=0;i<(S.labelQty[pr2.id]||0);i++){ lines.push(pr2.name); lines.push(fmt(pr2.price)+' '+cur()); lines.push(pr2.barcode||''); lines.push(' '); } });
