@@ -10,7 +10,7 @@ window.addEventListener('unhandledrejection', e => {
   try { const r = e.reason; if(window.SandNative && window.SandNative.jsError) window.SandNative.jsError('promise: ' + ((r && (r.stack||r.message)) || r)); } catch(x){}
 });
 
-const APP_VERSION='0.19.0';
+const APP_VERSION='0.20.0';
 
 /* Any JavaScript failure is shown on screen instead of leaving a blank page. */
 function sandFatal(msg){
@@ -22,7 +22,7 @@ function sandFatal(msg){
 }
 window.addEventListener('error', e => sandFatal((e.message||'') + ' — ' + String(e.filename||'').split('/').pop() + ':' + (e.lineno||'')));
 window.addEventListener('unhandledrejection', e => sandFatal(String((e.reason && e.reason.message) || e.reason || '')));
-const S = { tab:'sale', cart:[], cat:'all', q:'', form:null, invoiceId:null, lastInvoice:null, payOpen:false, method:'cash', invSub:'products', pform:null, sform:null, purchaseId:null, finSub:'invoices', creditId:'', payNow:'', customerId:null, custForm:null, payCustomer:null, rep:'today', labelQty:{}, printMode:null, disc:0, edit:null, ret:null, expForm:null, editInv:null };
+const S = { tab:'sale', cart:[], cat:'all', q:'', form:null, invoiceId:null, lastInvoice:null, payOpen:false, method:'cash', invSub:'products', pform:null, sform:null, purchaseId:null, finSub:'invoices', creditId:'', payNow:'', customerId:null, custForm:null, payCustomer:null, rep:'today', labelQty:{}, printMode:null, disc:0, edit:null, ret:null, expForm:null, editInv:null, owner:false, pin:null };
 const $ = s => document.querySelector(s);
 const esc = s => String(s==null?'':s).replace(/[&<>"']/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const fmt = n => (Math.round((Number(n)||0)*100)/100).toFixed(2);
@@ -37,6 +37,60 @@ const ICON_SCAN = `<svg viewBox="0 0 24 24" width="20" height="20" fill="none" s
 const ICON_CHECK = `<svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12.5 9.5 18 20 6.5"/></svg>`;
 
 function toast(msg){ let t=document.querySelector('.toast'); if(!t){ t=document.createElement('div'); t.className='toast'; document.body.appendChild(t);} t.textContent=msg; t.classList.add('on'); clearTimeout(t._h); t._h=setTimeout(()=>t.classList.remove('on'),1800); }
+
+
+function pinHash(pin){ let h=5381; for(let i2=0;i2<pin.length;i2++){ h=((h*33)^pin.charCodeAt(i2))>>>0; } return ('00000000'+h.toString(16)).slice(-8)+'-'+pin.length; }
+function pinSet(){ return String(DB.setting('app_pin','')) !== ''; }
+function isOwner(){ return !pinSet() || S.owner===true; }
+function hideProfit(){ return !isOwner(); }
+function openPin(goal, stage){ S.pin={goal:goal, stage:stage||'old', buf:'', first:''}; renderSheet(); }
+function pinCancel(){ S.pin=null; renderSheet(); }
+function pinPress(d){ if(!S.pin) return; if(S.pin.buf.length>=4) return; S.pin.buf+=String(d); if(S.pin.buf.length===4) pinSubmit(); else renderSheet(); }
+function pinDel(){ if(!S.pin) return; S.pin.buf=S.pin.buf.slice(0,-1); renderSheet(); }
+function pinSubmit(){
+  const st=S.pin; if(!st) return;
+  const pin=st.buf; st.buf='';
+  const ok=()=>{ S.pin=null; S.owner=true; render(); };
+  const bad=(m,stage)=>{ st.stage=stage; st.first=''; toast(m); renderSheet(); };
+  if(st.goal==='unlock'){ if(pinHash(pin)===String(DB.setting('app_pin',''))) ok(); else bad('الرمز غلط','check'); return; }
+  if(st.goal==='set'){
+    if(st.stage==='new'){ st.first=pin; st.stage='confirm'; renderSheet(); return; }
+    if(pin===st.first){ DB.setSetting('app_pin', pinHash(pin)); toast('تم تعيين الرمز'); ok(); }
+    else bad('الرمزين مش زي بعض — جرّب تاني','new');
+    return;
+  }
+  if(st.goal==='change'){
+    if(st.stage==='old'){ if(pinHash(pin)===String(DB.setting('app_pin',''))){ st.stage='new'; renderSheet(); } else bad('الرمز الحالي غلط','old'); return; }
+    if(st.stage==='new'){ st.first=pin; st.stage='confirm'; renderSheet(); return; }
+    if(pin===st.first){ DB.setSetting('app_pin', pinHash(pin)); toast('تم تغيير الرمز'); ok(); }
+    else bad('الرمزين مش زي بعض — جرّب تاني','new');
+    return;
+  }
+  if(st.goal==='off'){
+    if(pinHash(pin)===String(DB.setting('app_pin',''))){ DB.setSetting('app_pin',''); toast('تم إلغاء القفل'); ok(); }
+    else bad('الرمز غلط','old');
+    return;
+  }
+}
+function pinScreenHTML(){
+  const st=S.pin; if(!st) return '';
+  const titles={unlock:['دخول المالك','اكتب رمز المالك عشان تشوف الأرباح والإعدادات'],
+    set:[st.stage==='confirm'?'تأكيد الرمز':'تعيين رمز المالك', st.stage==='confirm'?'اكتب نفس الرمز مرة تانية':'٤ أرقام — المالك بس اللي يعرفها'],
+    change:[st.stage==='old'?'الرمز الحالي':(st.stage==='confirm'?'تأكيد الرمز الجديد':'الرمز الجديد'),''],
+    off:['إلغاء القفل','اكتب الرمز الحالي للتأكيد']};
+  const t=titles[st.goal]||['الرمز',''];
+  const dots=[0,1,2,3].map(i2=>`<div class="pindot ${i2<st.buf.length?'on':''}"></div>`).join('');
+  const keys=['1','2','3','4','5','6','7','8','9'].map(d=>`<button class="pinbtn" data-act="pin" data-id="${d}">${d}</button>`).join('');
+  return `<div class="pinwrap">
+    <div class="pinhead"><div class="pintitle">${t[0]}</div><div class="pinsub">${t[1]}</div></div>
+    <div class="pindots">${dots}</div>
+    <div class="pinpad">${keys}
+      <button class="pinbtn ghost" data-act="pincancel">إلغاء</button>
+      <button class="pinbtn" data-act="pin" data-id="0">0</button>
+      <button class="pinbtn ghost" data-act="pindel">حذف</button>
+    </div>
+  </div>`;
+}
 
 /* ---------- data helpers ---------- */
 function products(){ return DB.all('SELECT * FROM products ORDER BY name'); }
@@ -101,7 +155,7 @@ function cartHTML(){
     </div>
     ${Number(S.disc)>0?`<div class="cpdisc"><span>الخصم</span><span>−${fmt(S.disc)} ${cur()}</span></div>`:''}
     <div class="cp-total"><div class="lbl">الإجمالي</div><div class="val">${fmt(cartTotal())}</div><span class="cur">${cur()}</span></div>
-    <div class="cpprofit">الربح المتوقع ${fmt(cartProfit())} ${cur()}</div>
+    ${hideProfit()?'':`<div class="cpprofit">الربح المتوقع ${fmt(cartProfit())} ${cur()}</div>`}
     <button class="paybtn" data-act="pay">تحصيل ${fmt(cartTotal())}</button>
   </div></div>`;
 }
@@ -160,7 +214,8 @@ function editSheetHTML(){
 
 function renderSheet(){
   const el = $('#sheet');
-  if(S.edit || S.payOpen){ const t=document.querySelector('.toast'); if(t){ clearTimeout(t._h); t.classList.remove('on'); } }
+  if(S.edit || S.payOpen || S.pin){ const t=document.querySelector('.toast'); if(t){ clearTimeout(t._h); t.classList.remove('on'); } }
+  if(S.pin){ el.hidden=false; el.innerHTML=pinScreenHTML(); return; }
   if(S.edit){ el.hidden=false; el.innerHTML = editSheetHTML(); return; }
   if(!S.payOpen){ el.hidden=true; el.innerHTML=''; return; }
   el.hidden=false;
@@ -288,7 +343,7 @@ function productFormHTML(){
       </div>
       <div class="f2">
         <div class="field"><label>سعر البيع</label><input id="f_price" type="number" inputmode="decimal" value="${f.price!=null?f.price:''}"></div>
-        <div class="field"><label>سعر التكلفة</label><input id="f_cost" type="number" inputmode="decimal" value="${f.cost!=null?f.cost:''}"></div>
+        ${hideProfit()?'':`<div class="field"><label>سعر التكلفة</label><input id="f_cost" type="number" inputmode="decimal" value="${f.cost!=null?f.cost:''}"></div>`}
       </div>
       <div class="f2">
         <div class="field"><label>الكمية في المخزن</label><input id="f_stock" type="number" inputmode="decimal" value="${f.stock!=null?f.stock:''}"></div>
@@ -303,8 +358,10 @@ function productFormHTML(){
 function saveProduct(id){
   const g = k => { const el = document.getElementById(k); return el ? el.value.trim() : ''; };
   const name = g('f_name'); if(!name){ toast('اكتب اسم الصنف'); return; }
+  const costEl = document.getElementById('f_cost');
+  const oldCost = id ? Number((DB.one('SELECT cost FROM products WHERE id=?',[id])||{}).cost||0) : 0;
   const rec = { name, barcode:g('f_barcode'), category_id:g('f_cat'), unit:g('f_unit'),
-    price:Number(g('f_price')||0), cost:Number(g('f_cost')||0), stock:Number(g('f_stock')||0), min_stock:Number(g('f_min')||0) };
+    price:Number(g('f_price')||0), cost:costEl?Number(costEl.value||0):oldCost, stock:Number(g('f_stock')||0), min_stock:Number(g('f_min')||0) };
   if(id){
     DB.run('UPDATE products SET name=?,barcode=?,category_id=?,unit=?,price=?,cost=?,stock=?,min_stock=?,updated_at=? WHERE id=?',
       [rec.name,rec.barcode,rec.category_id,rec.unit,rec.price,rec.cost,rec.stock,rec.min_stock,DB.now(),id]);
@@ -727,7 +784,13 @@ function reportHTML(){
       <div class="card"><div class="k">المرتجعات</div><div class="num" style="color:var(--red)">${fmt(ret.t)}<span class="cur">${cur()}</span></div></div>
       <div class="card"><div class="k">صافي المبيعات</div><div class="num">${fmt(round2(k.t - ret.t))}<span class="cur">${cur()}</span></div></div>
     </div>
-    <div class="stat">
+    ${hideProfit()?`<div class="stat">
+      <div class="card"><div class="k">متوسط الفاتورة</div><div class="num">${fmt(avg)}<span class="cur">${cur()}</span></div></div>
+      <div class="card"><div class="k">المحصّل</div><div class="num">${fmt(k.p)}<span class="cur">${cur()}</span></div></div>
+    </div>
+    <div class="card" style="margin-bottom:10px"><div class="row"><div class="t"><div class="n">الربح والمصروفات</div><div class="s">للمالك فقط — يفتحها رمز المالك من «المزيد»</div></div><div class="v" style="color:var(--muted)">مخفي</div></div></div>
+    <div class="stat"><div class="card" style="flex:1"><div class="k">آجل هذه الفترة</div><div class="num" style="color:var(--red)">${fmt(k.d)}<span class="cur">${cur()}</span></div></div></div>`
+    :`<div class="stat">
       <div class="card"><div class="k">الربح الإجمالي</div><div class="num">${fmt(round2(prof.v - retProf.v))}<span class="cur">${cur()}</span></div></div>
       <div class="card"><div class="k">متوسط الفاتورة</div><div class="num">${fmt(avg)}<span class="cur">${cur()}</span></div></div>
     </div>
@@ -738,7 +801,7 @@ function reportHTML(){
     <div class="stat">
       <div class="card"><div class="k">المحصّل</div><div class="num">${fmt(k.p)}<span class="cur">${cur()}</span></div></div>
       <div class="card"><div class="k">آجل هذه الفترة</div><div class="num" style="color:var(--red)">${fmt(k.d)}<span class="cur">${cur()}</span></div></div>
-    </div>
+    </div>`}
     <div class="muted" style="margin:2px 0 4px">${Number(items.q)} وحدة مباعة في الفترة</div>
 
     <div class="sec-title">حسب طريقة الدفع</div>
@@ -752,7 +815,7 @@ function reportHTML(){
 
     <div class="sec-title">قيمة المخزون</div>
     <div class="card" style="padding:2px 14px">
-      <div class="row"><div class="t"><div class="n">بسعر التكلفة</div><div class="s">${stockVal.n} صنف</div></div><div class="v">${money(stockVal.c)}</div></div>
+      ${hideProfit()?'':`<div class="row"><div class="t"><div class="n">بسعر التكلفة</div><div class="s">${stockVal.n} صنف</div></div><div class="v">${money(stockVal.c)}</div></div>`}
       <div class="row"><div class="t"><div class="n">بسعر البيع</div><div class="s">لو اتباع كله</div></div><div class="v">${money(stockVal.p)}</div></div>
     </div>
 
@@ -1308,9 +1371,19 @@ function moreHTML(){
       <div class="row" data-act="plans"><div class="t"><div class="n">الخطة</div><div class="s">${esc(plan.name)} — كل الميزات مفتوحة</div></div><div class="v" style="color:var(--green)">مجاناً</div></div>
       <div class="row"><div class="t"><div class="n">البيانات</div><div class="s">محفوظة على الجهاز، تعمل بدون إنترنت</div></div></div>
       <div class="row" data-act="nav" data-nav="report"><div class="t"><div class="n">تنبيهات المخزون</div><div class="s">${lowStockCount()?lowStockCount()+' صنف تحت حد التنبيه':'كل الأصناف فوق حد التنبيه'}</div></div><div class="v" style="color:${lowStockCount()?'var(--red)':'var(--green)'}">${lowStockCount()?'تنبيه':'سليم'}</div></div>
-      <div class="row" data-act="nav" data-nav="expenses"><div class="t"><div class="n">المصروفات</div><div class="s">إيجار، كهرباء، مرتبات — تُخصم من الربح</div></div><div class="v">فتح</div></div>
+      ${hideProfit()?'':`<div class="row" data-act="nav" data-nav="expenses"><div class="t"><div class="n">المصروفات</div><div class="s">إيجار، كهرباء، مرتبات — تُخصم من الربح</div></div><div class="v">فتح</div></div>`}
       <div class="row" data-act="printers"><div class="t"><div class="n">الطابعة الحرارية</div><div class="s">${esc(DB.setting('printer_address','') ? (DB.setting('printer_name','')||'طابعة مختارة') : 'لم يتم اختيار طابعة')}</div></div><div class="v">تغيير</div></div>
     </div>
+    <div class="sec-title">قفل التطبيق</div>
+    <div class="card">
+      ${pinSet()?`<div class="row"><div class="t"><div class="n">${isOwner()?'وضع المالك':'وضع الموظف'}</div><div class="s">${isOwner()?'الأرباح والمصروفات ظاهرة':'الأرباح مخفية — الرمز يفتحها للمالك'}</div></div><div class="v" style="color:${isOwner()?'var(--green)':'var(--muted)'}">${isOwner()?'مفتوح':'مقفول'}</div></div>
+      ${isOwner()?`<button class="btn" style="width:100%;justify-content:center;margin:8px 0" data-act="locknow">قفل الآن</button>
+      <div style="display:flex;gap:10px"><button class="btn" style="flex:1;justify-content:center" data-act="changepin">تغيير الرمز</button><button class="btn" style="flex:1;justify-content:center;color:var(--red)" data-act="offpin">إلغاء القفل</button></div>`
+      :`<button class="btn gold" style="width:100%;justify-content:center;margin:8px 0" data-act="unlockpin">دخول المالك</button>`}`
+      :`<div class="row"><div class="t"><div class="n">رمز المالك</div><div class="s">٤ أرقام — يخفي الأرباح والمصروفات عن الموظفين</div></div></div>
+      <button class="btn" style="width:100%;justify-content:center;margin-top:8px" data-act="setpin">تعيين رمز</button>`}
+    </div>
+
     <div class="sec-title">نسخة احتياطية</div>
     <div style="display:flex;gap:10px">
       <button class="btn" style="flex:1;justify-content:center" data-act="backup">تنزيل نسخة</button>
@@ -1324,6 +1397,7 @@ function moreHTML(){
 /* ---------- render ---------- */
 const SCREENS = { sale:saleHTML, products:inventoryHTML, inventory:inventoryHTML, productform:productFormHTML, purchaseform:purchaseFormHTML, purchase:()=>purchaseHTML(S.purchaseId), supplierform:supplierFormHTML, invoices:financeHTML, finance:financeHTML, customers:financeHTML, credit:financeHTML, labels:labelsHTML, plans:plansHTML, printers:printersHTML, customerform:customerFormHTML, customer:()=>customerHTML(S.customerId), invoice:()=>invoiceHTML(S.invoiceId), returnform:returnHTML, invoiceedit:invoiceEditHTML, expenses:expensesHTML, expenseform:expenseFormHTML, report:reportHTML, more:moreHTML, receipt:receiptHTML };
 function render(){
+  if(hideProfit() && (S.tab==='expenses'||S.tab==='expenseform')){ S.tab='more'; toast('المصروفات للمالك فقط'); }
   const tab = S.tab;
   document.querySelectorAll('.nav button').forEach(b=>b.classList.toggle('on', b.dataset.nav===tab || (tab==='receipt'&&b.dataset.nav==='sale') || (tab==='productform'&&b.dataset.nav==='products') || (tab==='invoice'&&b.dataset.nav==='invoices') || (['customers','credit','customerform','customer'].includes(tab)&&b.dataset.nav==='invoices')));
   $('#view').innerHTML = (SCREENS[tab]||saleHTML)();
@@ -1358,6 +1432,14 @@ document.addEventListener('click', e=>{
     case 'method': S.method=id; renderSheet(); break;
     case 'confirmpay': doPay(); break;
     case 'closesheet': S.payOpen=false; S.edit=null; renderSheet(); break;
+    case 'pin': pinPress(id); break;
+    case 'pindel': pinDel(); break;
+    case 'pincancel': pinCancel(); break;
+    case 'setpin': openPin('set','new'); break;
+    case 'unlockpin': openPin('unlock','check'); break;
+    case 'changepin': openPin('change','old'); break;
+    case 'offpin': openPin('off','old'); break;
+    case 'locknow': S.owner=false; S.tab='more'; toast('اتقفل — الأرباح مخفية'); render(); break;
     case 'openreturn': openReturn(id); break;
     case 'newexpense': S.expForm=null; S.tab='expenseform'; render(); break;
     case 'saveexpense': saveExpense(); break;
