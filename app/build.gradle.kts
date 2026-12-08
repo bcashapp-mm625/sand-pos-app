@@ -23,8 +23,8 @@ android {
         applicationId = "com.sandpos.app"
         minSdk = 26
         targetSdk = 34
-        versionCode = 7
-        versionName = "0.7.0"
+        versionCode = 8
+        versionName = "0.8.0"
         buildConfigField("String", "VERSION_URL", "\"https://raw.githubusercontent.com/bcashapp-mm625/sand-pos-app/main/version.json\"")
     }
 
@@ -43,7 +43,6 @@ android {
 }
 
 dependencies {
-    implementation("androidx.webkit:webkit:1.11.0")
-    implementation("androidx.work:work-runtime:2.9.1")
-    implementation("androidx.core:core:1.13.1")
+    // No AndroidX runtime libraries: the shell is plain Android so there is nothing
+    // that can fail to initialise before the activity runs.
 }

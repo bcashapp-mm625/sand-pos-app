@@ -2,7 +2,18 @@
    APP_VERSION must match android/app/build.gradle.kts versionName.
    Screens: sale, products, purchases, suppliers, customers, credit, invoices, reports, more.
    All data local (SQLite in IndexedDB). Features gated through Plan.on(flag). */
-const APP_VERSION='0.7.0';
+const APP_VERSION='0.8.0';
+
+/* Any JavaScript failure is shown on screen instead of leaving a blank page. */
+function sandFatal(msg){
+  try{
+    let el = document.getElementById('fatalbar');
+    if(!el){ el = document.createElement('div'); el.id='fatalbar'; el.className='fatalbar'; document.body.appendChild(el); }
+    el.textContent = 'خطأ: ' + msg;
+  }catch(_){}
+}
+window.addEventListener('error', e => sandFatal((e.message||'') + ' — ' + String(e.filename||'').split('/').pop() + ':' + (e.lineno||'')));
+window.addEventListener('unhandledrejection', e => sandFatal(String((e.reason && e.reason.message) || e.reason || '')));
 const S = { tab:'sale', cart:[], cat:'all', q:'', form:null, invoiceId:null, lastInvoice:null, payOpen:false, method:'cash', invSub:'products', pform:null, sform:null, purchaseId:null, finSub:'invoices', creditId:'', payNow:'', customerId:null, custForm:null, payCustomer:null, rep:'today', labelQty:{}, printMode:null };
 const $ = s => document.querySelector(s);
 const esc = s => String(s==null?'':s).replace(/[&<>"']/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -872,6 +883,7 @@ function renderBanner(){
 
 /* ---------- boot ---------- */
 (async function boot(){
+  try {
   await DB.init();
   $('#shopName').textContent = DB.setting('shop_name','متجر سند');
   $('#storeName').textContent = DB.setting('store_name','المخزن الرئيسي');
@@ -887,4 +899,5 @@ function renderBanner(){
     else if(demo==='cart'){ render(); }
     else { doPay(); }
   }
+  } catch(e){ sandFatal('بدء التشغيل: ' + (e && e.message ? e.message : e)); throw e; }
 })();
