@@ -1,0 +1,48 @@
+import java.util.Properties
+
+val relProps = Properties().also { p -> val f = rootProject.file("keys/signing.properties"); if (f.exists()) f.inputStream().use { p.load(it) } }
+
+plugins { id("com.android.application") }
+
+android {
+    namespace = "com.sandpos.admin"
+    compileSdk = 34
+
+    signingConfigs {
+        create("rel") {
+            if (relProps.isNotEmpty()) {
+                storeFile = rootProject.file("keys/" + relProps.getProperty("storeFile"))
+                storePassword = relProps.getProperty("storePassword")
+                keyAlias = relProps.getProperty("alias")
+                keyPassword = relProps.getProperty("keyPassword")
+            }
+        }
+    }
+
+    defaultConfig {
+        applicationId = "com.sandpos.admin"
+        minSdk = 26
+        targetSdk = 34
+        versionCode = 14
+        versionName = "0.13.0"
+        buildConfigField("String", "VERSION_URL", "\"\"")
+    }
+
+    buildTypes {
+        release {
+            signingConfig = if (relProps.isNotEmpty()) signingConfigs.getByName("rel") else signingConfigs.getByName("debug")
+            isMinifyEnabled = false
+        }
+    }
+    buildFeatures { buildConfig = true }
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+    lint { abortOnError = false; checkReleaseBuilds = false }
+}
+
+dependencies {
+    // No AndroidX runtime libraries: the shell is plain Android so there is nothing
+    // that can fail to initialise before the activity runs.
+}

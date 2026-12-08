@@ -7,3 +7,4 @@ dependencyResolutionManagement {
 }
 rootProject.name = "SAND POS"
 include(":app")
+include(":admin")

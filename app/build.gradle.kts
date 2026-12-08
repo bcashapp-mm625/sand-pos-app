@@ -23,8 +23,8 @@ android {
         applicationId = "com.sandpos.app"
         minSdk = 26
         targetSdk = 34
-        versionCode = 13
-        versionName = "0.12.0"
+        versionCode = 14
+        versionName = "0.13.0"
         buildConfigField("String", "VERSION_URL", "\"https://raw.githubusercontent.com/bcashapp-mm625/sand-pos-app/main/version.json\"")
     }
 

@@ -1,0 +1,37 @@
+:root{
+  --paper:#fffaf2; --card:#fffdf8; --card2:#fdf3e3; --line:#e6d0ae;
+  --gold:#d4a24f; --goldsoft:#f3e3c3; --brown:#2b1a08; --brown2:#57401f;
+  --muted:#846c4c; --green:#2e7d4f; --red:#b3402e;
+}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%}
+body{background:var(--paper);color:var(--brown);font-family:"Noto Kufi Arabic",system-ui,-apple-system,"Segoe UI",sans-serif;font-size:14px}
+.app{display:flex;flex-direction:column;height:100%}
+.topbar{display:flex;align-items:center;gap:10px;padding:14px 16px 8px}
+.tb-right{flex:1}
+.shop{font-size:19px;font-weight:800}
+.sub{font-size:11.5px;color:var(--muted);margin-top:2px}
+.view{flex:1;overflow:auto;padding:0 14px 18px}
+.btn{height:38px;padding:0 14px;border-radius:12px;border:1px solid var(--line);background:var(--card);font-family:inherit;font-size:12.5px;font-weight:700;color:var(--brown2)}
+.btn.gold{background:var(--gold);border-color:var(--gold);color:#fff}
+.card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:14px;margin-bottom:10px}
+.stat{display:flex;gap:10px;margin-bottom:10px}
+.stat .card{flex:1;margin:0}
+.k{font-size:11px;color:var(--muted)}
+.num{font-size:22px;font-weight:800;display:flex;gap:4px;align-items:baseline;margin-top:4px}
+.cur{font-size:12px;font-weight:700;color:var(--brown2)}
+.row{display:flex;align-items:center;gap:10px;padding:11px 0;border-bottom:1px solid var(--line)}
+.row:last-child{border-bottom:0}
+.row .t{flex:1;min-width:0}
+.row .n{font-size:13.5px;font-weight:700}
+.row .s{font-size:11px;color:var(--muted);margin-top:2px}
+.row .v{font-size:13.5px;font-weight:800}
+.sec-title{font-size:12px;font-weight:800;color:var(--brown2);margin:16px 2px 8px}
+.seg{display:flex;gap:6px;background:var(--card2);border:1px solid var(--line);border-radius:12px;padding:4px;margin-bottom:10px}
+.seg-b{flex:1;height:34px;border-radius:9px;font-size:12px;font-weight:700;color:var(--brown2);background:none;border:0;font-family:inherit}
+.seg-b.on{background:var(--card);color:var(--brown);box-shadow:0 1px 5px rgba(43,26,8,.10)}
+.empty{text-align:center;color:var(--muted);font-size:12.5px;padding:18px 6px}
+.center{text-align:center}
+.big{font-size:15px;font-weight:800;margin-bottom:6px}
+.err{background:#fdeeea;border:1px solid #e9bdb2;color:#7d2b1c;border-radius:12px;padding:10px;font-size:12px;margin:10px 0;white-space:pre-wrap;direction:ltr;text-align:left}
+.cur{margin-inline-end:2px}
