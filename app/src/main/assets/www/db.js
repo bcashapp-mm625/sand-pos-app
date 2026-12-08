@@ -51,6 +51,9 @@ const DB = (function(){
   CREATE INDEX IF NOT EXISTS ix_pur_created ON purchases(created_at);
   CREATE INDEX IF NOT EXISTS ix_cpay_cust ON customer_payments(customer_id);
   CREATE INDEX IF NOT EXISTS ix_inv_cust ON invoices(customer_id);
+  CREATE TABLE IF NOT EXISTS expenses(id TEXT PRIMARY KEY, category TEXT, amount REAL DEFAULT 0,
+    note TEXT, created_at TEXT, device TEXT);
+  CREATE INDEX IF NOT EXISTS ix_exp_created ON expenses(created_at);
   CREATE TABLE IF NOT EXISTS invoice_returns(id TEXT PRIMARY KEY, invoice_id TEXT, number INTEGER,
     total REAL DEFAULT 0, method TEXT, note TEXT, created_at TEXT, device TEXT);
   CREATE TABLE IF NOT EXISTS return_items(id TEXT PRIMARY KEY, return_id TEXT, product_id TEXT, name TEXT,

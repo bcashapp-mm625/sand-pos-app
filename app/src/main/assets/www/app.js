@@ -10,7 +10,7 @@ window.addEventListener('unhandledrejection', e => {
   try { const r = e.reason; if(window.SandNative && window.SandNative.jsError) window.SandNative.jsError('promise: ' + ((r && (r.stack||r.message)) || r)); } catch(x){}
 });
 
-const APP_VERSION='0.17.0';
+const APP_VERSION='0.18.0';
 
 /* Any JavaScript failure is shown on screen instead of leaving a blank page. */
 function sandFatal(msg){
@@ -22,7 +22,7 @@ function sandFatal(msg){
 }
 window.addEventListener('error', e => sandFatal((e.message||'') + ' — ' + String(e.filename||'').split('/').pop() + ':' + (e.lineno||'')));
 window.addEventListener('unhandledrejection', e => sandFatal(String((e.reason && e.reason.message) || e.reason || '')));
-const S = { tab:'sale', cart:[], cat:'all', q:'', form:null, invoiceId:null, lastInvoice:null, payOpen:false, method:'cash', invSub:'products', pform:null, sform:null, purchaseId:null, finSub:'invoices', creditId:'', payNow:'', customerId:null, custForm:null, payCustomer:null, rep:'today', labelQty:{}, printMode:null, disc:0, edit:null, ret:null };
+const S = { tab:'sale', cart:[], cat:'all', q:'', form:null, invoiceId:null, lastInvoice:null, payOpen:false, method:'cash', invSub:'products', pform:null, sform:null, purchaseId:null, finSub:'invoices', creditId:'', payNow:'', customerId:null, custForm:null, payCustomer:null, rep:'today', labelQty:{}, printMode:null, disc:0, edit:null, ret:null, expForm:null };
 const $ = s => document.querySelector(s);
 const esc = s => String(s==null?'':s).replace(/[&<>"']/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const fmt = n => (Math.round((Number(n)||0)*100)/100).toFixed(2);
@@ -320,6 +320,55 @@ function invoicesListHTML(){
   return `<div class="card" style="padding:2px 14px;margin-top:10px">${rows}</div>`;
 }
 
+/* ---------- expenses ---------- */
+const EXPENSE_CATS = ['إيجار','كهرباء ومياه','مرتبات','نقل وشحن','أخرى'];
+function expenseCats(){
+  const v = DB.setting('expense_cats','');
+  const list = v ? v.split('|').filter(Boolean) : EXPENSE_CATS.slice();
+  return list.length ? list : EXPENSE_CATS.slice();
+}
+function expensesHTML(){
+  const rows = DB.all('SELECT * FROM expenses ORDER BY created_at DESC LIMIT 80');
+  const month = DB.one("SELECT COALESCE(SUM(amount),0) t, COUNT(*) n FROM expenses WHERE date(created_at) >= date('now','localtime','-29 days')");
+  return `<div class="scroll">
+    <div class="screenhead"><h1>المصروفات</h1><button class="btn gold" data-act="newexpense">+ مصروف</button></div>
+    <div class="stat">
+      <div class="card"><div class="k">مصروفات ٣٠ يوم</div><div class="num" style="color:var(--red)">${fmt(month.t)}<span class="cur">${cur()}</span></div></div>
+      <div class="card"><div class="k">عددها</div><div class="num">${month.n}</div></div>
+    </div>
+    <div class="card" style="padding:2px 14px">
+      ${rows.map(e=>`<div class="row"><div class="t"><div class="n">${esc(e.category||'')}</div><div class="s">${esc(e.note||'')}${e.note?' · ':''}${dt(e.created_at)}</div></div>
+        <div class="v" style="color:var(--red)">${fmt(e.amount)} ${cur()}</div>
+        <button class="btn" style="margin-inline-start:8px" data-act="delexpense" data-id="${e.id}">حذف</button></div>`).join('') || `<div class="empty">لا مصروفات مسجلة</div>`}
+    </div>
+  </div>`;
+}
+function expenseFormHTML(){
+  const cats = expenseCats();
+  const f = S.expForm || { category: cats[0], amount: '', note: '' };
+  return `<div class="scroll">
+    <div class="screenhead"><button class="btn" data-act="nav" data-nav="expenses">رجوع</button><h1>مصروف جديد</h1></div>
+    <div class="card">
+      <div class="field"><label>البند</label><select id="ex_cat">${cats.map(c=>`<option ${f.category===c?'selected':''}>${esc(c)}</option>`).join('')}</select></div>
+      <div class="field"><label>المبلغ (${cur()})</label><input id="ex_amt" type="number" inputmode="decimal" value="${f.amount||''}" placeholder="0"></div>
+      <div class="field"><label>ملاحظة (اختياري)</label><input id="ex_note" value="${esc(f.note||'')}" placeholder="مثال: إيجار ديسمبر"></div>
+    </div>
+    <button class="paybtn" data-act="saveexpense">حفظ المصروف</button>
+  </div>`;
+}
+function saveExpense(){
+  const cat = ($('#ex_cat')||{}).value || expenseCats()[0];
+  const amt = Number(($('#ex_amt')||{}).value) || 0;
+  const note = (($('#ex_note')||{}).value || '').trim();
+  if(amt <= 0){ toast('اكتب مبلغ المصروف'); return; }
+  const id = DB.uuid(), at = DB.now();
+  DB.run('INSERT INTO expenses(id,category,amount,note,created_at,device) VALUES(?,?,?,?,?,?)',[id, cat, round2(amt), note, at, DB.deviceId()]);
+  DB.logChange('expense', id, 'create', { category: cat, amount: round2(amt) });
+  S.expForm = null; S.tab = 'expenses';
+  toast('تم حفظ المصروف');
+  render();
+}
+
 /* ---------- returns ---------- */
 function returnedQty(invoiceId, name){
   const r = DB.one('SELECT COALESCE(SUM(ri.qty),0) q FROM return_items ri JOIN invoice_returns r ON r.id=ri.return_id WHERE r.invoice_id=? AND ri.name=?', [invoiceId, name]);
@@ -550,6 +599,8 @@ function reportHTML(){
   const spanR = span.replace(/i\.created_at/g, 'r.created_at');
   const ret = DB.one(`SELECT COUNT(*) n, COALESCE(SUM(r.total),0) t FROM invoice_returns r WHERE ${spanR}`);
   const retProf = DB.one(`SELECT COALESCE(SUM(ri.qty*(ri.price-ri.cost)),0) v FROM return_items ri JOIN invoice_returns r ON r.id=ri.return_id WHERE ${spanR}`);
+  const spanE = span.replace(/i\.created_at/g, 'e.created_at');
+  const exp = DB.one(`SELECT COUNT(*) n, COALESCE(SUM(e.amount),0) t FROM expenses e WHERE ${spanE}`);
   const items = DB.one(`SELECT COALESCE(SUM(ii.qty),0) q FROM invoice_items ii JOIN invoices i ON i.id=ii.invoice_id WHERE ${span}`);
   const top = DB.all(`SELECT ii.name, SUM(ii.qty) q, SUM(ii.total) t FROM invoice_items ii JOIN invoices i ON i.id=ii.invoice_id WHERE ${span} GROUP BY ii.name ORDER BY t DESC LIMIT 6`);
   const byMethod = DB.all(`SELECT i.pay_method m, COUNT(*) n, SUM(i.total) t FROM invoices i WHERE ${span} GROUP BY i.pay_method ORDER BY t DESC`);
@@ -570,8 +621,12 @@ function reportHTML(){
       <div class="card"><div class="k">صافي المبيعات</div><div class="num">${fmt(round2(k.t - ret.t))}<span class="cur">${cur()}</span></div></div>
     </div>
     <div class="stat">
-      <div class="card"><div class="k">الربح</div><div class="num">${fmt(round2(prof.v - retProf.v))}<span class="cur">${cur()}</span></div></div>
+      <div class="card"><div class="k">الربح الإجمالي</div><div class="num">${fmt(round2(prof.v - retProf.v))}<span class="cur">${cur()}</span></div></div>
       <div class="card"><div class="k">متوسط الفاتورة</div><div class="num">${fmt(avg)}<span class="cur">${cur()}</span></div></div>
+    </div>
+    <div class="stat">
+      <div class="card"><div class="k">المصروفات</div><div class="num" style="color:var(--red)">${fmt(exp.t)}<span class="cur">${cur()}</span></div></div>
+      <div class="card"><div class="k">صافي الربح</div><div class="num">${fmt(round2(prof.v - retProf.v - exp.t))}<span class="cur">${cur()}</span></div></div>
     </div>
     <div class="stat">
       <div class="card"><div class="k">المحصّل</div><div class="num">${fmt(k.p)}<span class="cur">${cur()}</span></div></div>
@@ -1146,6 +1201,7 @@ function moreHTML(){
       <div class="row" data-act="plans"><div class="t"><div class="n">الخطة</div><div class="s">${esc(plan.name)} — كل الميزات مفتوحة</div></div><div class="v" style="color:var(--green)">مجاناً</div></div>
       <div class="row"><div class="t"><div class="n">البيانات</div><div class="s">محفوظة على الجهاز، تعمل بدون إنترنت</div></div></div>
       <div class="row" data-act="nav" data-nav="report"><div class="t"><div class="n">تنبيهات المخزون</div><div class="s">${lowStockCount()?lowStockCount()+' صنف تحت حد التنبيه':'كل الأصناف فوق حد التنبيه'}</div></div><div class="v" style="color:${lowStockCount()?'var(--red)':'var(--green)'}">${lowStockCount()?'تنبيه':'سليم'}</div></div>
+      <div class="row" data-act="nav" data-nav="expenses"><div class="t"><div class="n">المصروفات</div><div class="s">إيجار، كهرباء، مرتبات — تُخصم من الربح</div></div><div class="v">فتح</div></div>
       <div class="row" data-act="printers"><div class="t"><div class="n">الطابعة الحرارية</div><div class="s">${esc(DB.setting('printer_address','') ? (DB.setting('printer_name','')||'طابعة مختارة') : 'لم يتم اختيار طابعة')}</div></div><div class="v">تغيير</div></div>
     </div>
     <div class="sec-title">نسخة احتياطية</div>
@@ -1159,7 +1215,7 @@ function moreHTML(){
 }
 
 /* ---------- render ---------- */
-const SCREENS = { sale:saleHTML, products:inventoryHTML, inventory:inventoryHTML, productform:productFormHTML, purchaseform:purchaseFormHTML, purchase:()=>purchaseHTML(S.purchaseId), supplierform:supplierFormHTML, invoices:financeHTML, finance:financeHTML, customers:financeHTML, credit:financeHTML, labels:labelsHTML, plans:plansHTML, printers:printersHTML, customerform:customerFormHTML, customer:()=>customerHTML(S.customerId), invoice:()=>invoiceHTML(S.invoiceId), returnform:returnHTML, report:reportHTML, more:moreHTML, receipt:receiptHTML };
+const SCREENS = { sale:saleHTML, products:inventoryHTML, inventory:inventoryHTML, productform:productFormHTML, purchaseform:purchaseFormHTML, purchase:()=>purchaseHTML(S.purchaseId), supplierform:supplierFormHTML, invoices:financeHTML, finance:financeHTML, customers:financeHTML, credit:financeHTML, labels:labelsHTML, plans:plansHTML, printers:printersHTML, customerform:customerFormHTML, customer:()=>customerHTML(S.customerId), invoice:()=>invoiceHTML(S.invoiceId), returnform:returnHTML, expenses:expensesHTML, expenseform:expenseFormHTML, report:reportHTML, more:moreHTML, receipt:receiptHTML };
 function render(){
   const tab = S.tab;
   document.querySelectorAll('.nav button').forEach(b=>b.classList.toggle('on', b.dataset.nav===tab || (tab==='receipt'&&b.dataset.nav==='sale') || (tab==='productform'&&b.dataset.nav==='products') || (tab==='invoice'&&b.dataset.nav==='invoices') || (['customers','credit','customerform','customer'].includes(tab)&&b.dataset.nav==='invoices')));
@@ -1183,6 +1239,9 @@ document.addEventListener('click', e=>{
     case 'confirmpay': doPay(); break;
     case 'closesheet': S.payOpen=false; S.edit=null; renderSheet(); break;
     case 'openreturn': openReturn(id); break;
+    case 'newexpense': S.expForm=null; S.tab='expenseform'; render(); break;
+    case 'saveexpense': saveExpense(); break;
+    case 'delexpense': { DB.run('DELETE FROM expenses WHERE id=?',[id]); toast('حُذف المصروف'); render(); break; }
     case 'openinvoice': S.invoiceId=id; S.tab='invoice'; render(); break;
     case 'retinc': { const l=retLines().find(x=>x.name===id); if(!l) break; const q=(Number(S.ret.qty[id])||0); if(q < l.max){ S.ret.qty[id]=q+1; } render(); break; }
     case 'retdec': { const q=(Number(S.ret.qty[id])||0); if(q>0){ S.ret.qty[id]=q-1; } render(); break; }
