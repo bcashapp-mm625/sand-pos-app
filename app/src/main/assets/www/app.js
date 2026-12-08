@@ -2,7 +2,7 @@
    APP_VERSION must match android/app/build.gradle.kts versionName.
    Screens: sale, products, purchases, suppliers, customers, credit, invoices, reports, more.
    All data local (SQLite in IndexedDB). Features gated through Plan.on(flag). */
-const APP_VERSION='0.15.0';
+const APP_VERSION='0.15.1';
 
 /* Any JavaScript failure is shown on screen instead of leaving a blank page. */
 function sandFatal(msg){
@@ -639,52 +639,91 @@ function dashed(ctx, y, W, PAD){
 
 /* Draws a 58 mm receipt at 384 dots wide. The browser does the Arabic shaping and bidi here,
    so the printer only ever receives a picture and cannot mangle the script. */
+
+/* Canvas does not apply Arabic line direction here: it lays each string out left to right,
+   so an Arabic line comes out with its words in reverse order. Every line is therefore laid
+   out by hand: tokens are measured and placed from the right edge leftwards, in logical order. */
+function rtlTokens(text){ return String(text == null ? '' : text).split(/\s+/).filter(Boolean); }
+function rtlWidth(ctx, text){
+  const ts = rtlTokens(text); const sp = ctx.measureText(' ').width;
+  return ts.reduce((a, t, i) => a + ctx.measureText(t).width + (i ? sp : 0), 0);
+}
+function drawRTL(ctx, text, xLeft, y){
+  const ts = rtlTokens(text); const sp = ctx.measureText(' ').width;
+  let x = xLeft + rtlWidth(ctx, text);
+  const pa = ctx.textAlign, pd = ctx.direction;
+  ctx.textAlign = 'left'; ctx.direction = 'ltr';
+  ts.forEach((t, i) => {
+    const w = ctx.measureText(t).width;
+    ctx.fillText(t, x - w, y);
+    x -= w + (i < ts.length - 1 ? sp : 0);
+  });
+  ctx.textAlign = pa; ctx.direction = pd;
+}
+function drawRTLRight(ctx, text, xRight, y){ drawRTL(ctx, text, xRight - rtlWidth(ctx, text), y); }
+/* a run the app itself isolates left-to-right, such as a date, is drawn as one piece */
+function drawLTRCenter(ctx, text, cx, y){
+  const pa = ctx.textAlign, pd = ctx.direction;
+  ctx.textAlign = 'left'; ctx.direction = 'ltr';
+  ctx.fillText(text, cx - ctx.measureText(text).width/2, y);
+  ctx.textAlign = pa; ctx.direction = pd;
+}
+function drawLTRRight(ctx, text, xRight, y){
+  const pa = ctx.textAlign, pd = ctx.direction;
+  ctx.textAlign = 'left'; ctx.direction = 'ltr';
+  ctx.fillText(text, xRight - ctx.measureText(text).width, y);
+  ctx.textAlign = pa; ctx.direction = pd;
+}
+function drawRTLCenter(ctx, text, cx, y){ drawRTL(ctx, text, cx - rtlWidth(ctx, text)/2, y); }
+function fitTo(ctx, text, maxW, bold){
+  let size = parseInt(String(ctx.font).match(/(\d+)px/)[1], 10);
+  while(size > 9 && rtlWidth(ctx, text) > maxW){
+    size -= 1;
+    ctx.font = (bold ? '800 ' : '400 ') + size + 'px "Noto Kufi Arabic"';
+  }
+}
+
 async function receiptCanvas(inv){
   await ensureFonts();
-  const W = 384, PAD = 12;
+  const W = 384, PAD = 12, HALF = Math.floor(W/2) - PAD;
   const cv = document.createElement('canvas');
   cv.width = W; cv.height = 1400;
   const ctx = cv.getContext('2d');
   ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, W, cv.height);
-  ctx.fillStyle = '#000'; ctx.textBaseline = 'top'; ctx.direction = 'rtl';
+  ctx.fillStyle = '#000'; ctx.textBaseline = 'top';
   const items = DB.all('SELECT * FROM invoice_items WHERE invoice_id=?', [inv.id]);
   const cust = inv.customer_id ? DB.one('SELECT name FROM customers WHERE id=?', [inv.customer_id]) : null;
   const shop = DB.setting('shop_name', 'متجر سند');
   let y = 10;
-  ctx.textAlign = 'center';
-  ctx.font = '800 22px "Noto Kufi Arabic"'; ctx.fillText(shop, W/2, y); y += 36;
-  ctx.font = '600 15px "Noto Kufi Arabic"'; ctx.fillText('فاتورة رقم ' + inv.number, W/2, y); y += 26;
+  ctx.font = '800 22px "Noto Kufi Arabic"'; fitTo(ctx, shop, W - 2*PAD, true); drawRTLCenter(ctx, shop, W/2, y); y += 36;
+  ctx.font = '600 15px "Noto Kufi Arabic"'; drawRTLCenter(ctx, 'فاتورة رقم ' + inv.number, W/2, y); y += 26;
   ctx.font = '400 13px "Noto Kufi Arabic"';
-  ctx.textAlign = 'right'; ctx.fillText(METHODS[inv.pay_method] || '', W - PAD, y);
-  ctx.textAlign = 'left'; ctx.fillText(fmtDateShort(inv.created_at), PAD, y); y += 22;
+  drawLTRRight(ctx, fmtDateShort(inv.created_at), W - PAD, y);
+  drawRTL(ctx, METHODS[inv.pay_method] || '', PAD, y); y += 22;
   y = dashed(ctx, y, W, PAD);
   items.forEach(it => {
-    ctx.textAlign = 'right'; ctx.font = '600 15px "Noto Kufi Arabic"'; ctx.fillText(it.name, W - PAD, y);
-    ctx.textAlign = 'left'; ctx.fillText(fmt(it.total), PAD, y); y += 22;
-    ctx.textAlign = 'right'; ctx.font = '400 12px "Noto Kufi Arabic"'; ctx.fillText(fmt(it.price) + ' × ' + it.qty, W - PAD, y); y += 22;
+    ctx.font = '600 15px "Noto Kufi Arabic"'; fitTo(ctx, it.name, HALF, true); drawRTLRight(ctx, it.name, W - PAD, y);
+    ctx.font = '400 13px "Noto Kufi Arabic"'; drawRTL(ctx, fmt(it.total), PAD, y); y += 22;
+    ctx.font = '400 12px "Noto Kufi Arabic"'; drawRTLRight(ctx, it.qty + ' × ' + fmt(it.price), W - PAD, y); y += 22;
   });
   y = dashed(ctx, y, W, PAD);
   const row = (label, value, size, bold) => {
     ctx.font = (bold ? '800 ' : '400 ') + size + 'px "Noto Kufi Arabic"';
-    ctx.textAlign = 'right'; ctx.fillText(label, W - PAD, y);
-    ctx.textAlign = 'left'; ctx.fillText(value, PAD, y, Math.floor(W/2));
+    fitTo(ctx, label, HALF, bold); drawRTLRight(ctx, label, W - PAD, y);
+    ctx.font = (bold ? '800 ' : '400 ') + size + 'px "Noto Kufi Arabic"';
+    fitTo(ctx, value, HALF, bold); drawRTL(ctx, value, PAD, y);
     y += Math.round(size * 1.6) + 2;
   };
   row('الإجمالي', fmt(inv.total) + ' ' + cur(), 18, true);
-  if(Number(inv.due) > 0){
-    row('المدفوع', fmt(inv.paid) + ' ' + cur(), 14, false);
-    row('الباقي', fmt(inv.due) + ' ' + cur(), 16, true);
-  }
+  if(Number(inv.due) > 0) row('الباقي', fmt(inv.due) + ' ' + cur(), 16, true);
   if(cust) row('العميل', cust.name, 14, false);
-  if(inv.note) row('ملاحظة', String(inv.note), 13, false);
   y += 4;
   try {
     const img = await svgImage(barcodeSVG('INV' + inv.number, { width:1.6, height:44, displayValue:false, margin:0 }));
     const bw = Math.min(W - 2*PAD, 320), bh = 56;
     ctx.drawImage(img, (W - bw)/2, y, bw, bh); y += bh + 6;
   } catch(e){ }
-  ctx.textAlign = 'center'; ctx.font = '400 13px "Noto Kufi Arabic"';
-  ctx.fillText('شكراً لتعاملكم معنا', W/2, y); y += 26;
+  ctx.font = '400 13px "Noto Kufi Arabic"'; drawRTLCenter(ctx, 'شكراً لتعاملكم معنا', W/2, y); y += 26;
   const out = document.createElement('canvas');
   out.width = W; out.height = Math.min(cv.height, Math.ceil(y));
   out.getContext('2d').drawImage(cv, 0, 0);
@@ -703,12 +742,12 @@ async function labelsCanvas(){
   const cv = document.createElement('canvas'); cv.width = W; cv.height = H;
   const ctx = cv.getContext('2d');
   ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, W, H);
-  ctx.fillStyle = '#000'; ctx.textBaseline = 'top'; ctx.direction = 'rtl';
+  ctx.fillStyle = '#000'; ctx.textBaseline = 'top';
   let y = 8;
   for(const pr of cards){
-    ctx.textAlign = 'center'; ctx.font = '600 13px "Noto Kufi Arabic"'; ctx.fillText(shop, W/2, y); y += 20;
-    ctx.font = '800 17px "Noto Kufi Arabic"'; ctx.fillText(pr.name, W/2, y); y += 26;
-    ctx.font = '800 22px "Noto Kufi Arabic"'; ctx.fillText(fmt(pr.price) + ' ' + cur(), W/2, y); y += 30;
+    ctx.font = '600 13px "Noto Kufi Arabic"'; drawRTLCenter(ctx, shop, W/2, y); y += 20;
+    ctx.font = '800 17px "Noto Kufi Arabic"'; fitTo(ctx, pr.name, W - 2*PAD, true); drawRTLCenter(ctx, pr.name, W/2, y); y += 26;
+    ctx.font = '800 22px "Noto Kufi Arabic"'; drawRTLCenter(ctx, fmt(pr.price) + ' ' + cur(), W/2, y); y += 30;
     if(pr.barcode){
       try {
         const img = await svgImage(barcodeSVG(pr.barcode, { width:1.5, height:52, fontSize:11, margin:0 }));
@@ -732,13 +771,15 @@ async function testCanvas(){
   const cv = document.createElement('canvas'); cv.width = W; cv.height = 300;
   const ctx = cv.getContext('2d');
   ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, W, cv.height);
-  ctx.fillStyle = '#000'; ctx.textBaseline = 'top'; ctx.direction = 'rtl'; ctx.textAlign = 'center';
+  ctx.fillStyle = '#000'; ctx.textBaseline = 'top';
   let y = 12;
-  ctx.font = '800 22px "Noto Kufi Arabic"'; ctx.fillText(DB.setting('shop_name','متجر سند'), W/2, y); y += 34;
-  ctx.font = '600 16px "Noto Kufi Arabic"'; ctx.fillText('اختبار الطباعة', W/2, y); y += 28;
-  ctx.font = '400 14px "Noto Kufi Arabic"'; ctx.fillText(fmtDateShort(new Date().toISOString()), W/2, y); y += 26;
-  ctx.fillText('أ ب ت ث ج ح خ د ذ ر ز س ش ص ض ط ظ ع غ ف ق ك ل م ن ه و ي', W/2, y, W - 2*PAD); y += 26;
-  ctx.fillText('الأرقام ١٢٣٤٥٦٧٨٩٠ و 0123456789', W/2, y); y += 26;
+  ctx.font = '800 22px "Noto Kufi Arabic"'; drawRTLCenter(ctx, DB.setting('shop_name','متجر سند'), W/2, y); y += 34;
+  ctx.font = '600 16px "Noto Kufi Arabic"'; drawRTLCenter(ctx, 'اختبار الطباعة', W/2, y); y += 28;
+  ctx.font = '400 14px "Noto Kufi Arabic"'; drawLTRCenter(ctx, fmtDateShort(new Date().toISOString()), W/2, y); y += 26;
+  ctx.font = '400 14px "Noto Kufi Arabic"'; fitTo(ctx, 'أ ب ت ث ج ح خ د ذ ر ز س ش ص ض ط ظ ع غ ف ق ك ل م ن ه و ي', W - 2*PAD, false);
+  drawRTLCenter(ctx, 'أ ب ت ث ج ح خ د ذ ر ز س ش ص ض ط ظ ع غ ف ق ك ل م ن ه و ي', W/2, y); y += 26;
+  ctx.font = '400 14px "Noto Kufi Arabic"'; drawRTLCenter(ctx, 'الأرقام ١٢٣٤٥٦٧٨٩٠ و 0123456789', W/2, y); y += 26;
+  ctx.font = '400 14px "Noto Kufi Arabic"'; drawRTLCenter(ctx, fmt(1250) + ' ' + cur(), W/2, y); y += 26;
   const out = document.createElement('canvas'); out.width = W; out.height = y + 8;
   out.getContext('2d').drawImage(cv, 0, 0);
   return out;
