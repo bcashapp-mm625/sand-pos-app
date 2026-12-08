@@ -10,7 +10,7 @@ window.addEventListener('unhandledrejection', e => {
   try { const r = e.reason; if(window.SandNative && window.SandNative.jsError) window.SandNative.jsError('promise: ' + ((r && (r.stack||r.message)) || r)); } catch(x){}
 });
 
-const APP_VERSION='0.20.0';
+const APP_VERSION='0.21.0';
 
 /* Any JavaScript failure is shown on screen instead of leaving a blank page. */
 function sandFatal(msg){
@@ -22,11 +22,11 @@ function sandFatal(msg){
 }
 window.addEventListener('error', e => sandFatal((e.message||'') + ' — ' + String(e.filename||'').split('/').pop() + ':' + (e.lineno||'')));
 window.addEventListener('unhandledrejection', e => sandFatal(String((e.reason && e.reason.message) || e.reason || '')));
-const S = { tab:'sale', cart:[], cat:'all', q:'', form:null, invoiceId:null, lastInvoice:null, payOpen:false, method:'cash', invSub:'products', pform:null, sform:null, purchaseId:null, finSub:'invoices', creditId:'', payNow:'', customerId:null, custForm:null, payCustomer:null, rep:'today', labelQty:{}, printMode:null, disc:0, edit:null, ret:null, expForm:null, editInv:null, owner:false, pin:null };
+const S = { tab:'sale', cart:[], cat:'all', q:'', form:null, invoiceId:null, lastInvoice:null, payOpen:false, method:'cash', invSub:'products', pform:null, sform:null, purchaseId:null, finSub:'invoices', creditId:'', payNow:'', customerId:null, custForm:null, payCustomer:null, rep:'today', labelQty:{}, printMode:null, disc:0, edit:null, ret:null, expForm:null, editInv:null, owner:false, pin:null, acc:null, accId:null };
 const $ = s => document.querySelector(s);
 const esc = s => String(s==null?'':s).replace(/[&<>"']/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const fmt = n => (Math.round((Number(n)||0)*100)/100).toFixed(2);
-const money = n => `<span class="amt">${fmt(n)}</span><span class="cur">ج.م</span>`;
+const money = n => { const v = Number(n)||0; return v<0 ? `<span class="amt" dir="ltr">−${fmt(Math.abs(v))}</span><span class="cur">ج.م</span>` : `<span class="amt">${fmt(v)}</span><span class="cur">ج.م</span>`; };
 const cur = () => DB.setting('currency','ج.م');
 const dt = iso => { const d=new Date(iso); const p=n=>String(n).padStart(2,'0'); return `<span dir="ltr" style="unicode-bidi:isolate">${p(d.getDate())}/${p(d.getMonth()+1)} ${p(d.getHours())}:${p(d.getMinutes())}</span>`; };
 const METHODS = { cash:'نقدي', card:'بطاقة', wallet:'محفظة', bank:'بنك', credit:'آجل' };
@@ -212,10 +212,133 @@ function editSheetHTML(){
   return '';
 }
 
+/* ---------- cash boxes and bank accounts ---------- */
+function accounts(){ return DB.all('SELECT * FROM accounts ORDER BY sort, created_at'); }
+function accBalance(id){
+  const a = DB.one('SELECT * FROM accounts WHERE id=?',[id]); if(!a) return 0;
+  const m = DB.one('SELECT COALESCE(SUM(amount),0) v FROM account_moves WHERE account_id=?',[id]);
+  return round2(Number(a.opening||0) + Number(m.v||0));
+}
+function cashAccount(){ return DB.one("SELECT * FROM accounts WHERE kind='cash' ORDER BY sort, created_at LIMIT 1") || DB.one('SELECT * FROM accounts ORDER BY sort, created_at LIMIT 1'); }
+function bankAccount(){ return DB.one("SELECT * FROM accounts WHERE kind='bank' ORDER BY sort, created_at LIMIT 1"); }
+function accountFor(method){ if(method==='bank'||method==='card'||method==='wallet') return bankAccount() || cashAccount(); return cashAccount(); }
+function addMove(accountId, amount, kind, ref, note){
+  if(!accountId || !Number(amount)) return;
+  DB.run('INSERT INTO account_moves(id,account_id,kind,amount,ref,note,created_at,device) VALUES(?,?,?,?,?,?,?,?)',
+    [DB.uuid(), accountId, kind, round2(amount), ref||'', note||'', DB.now(), DB.deviceId()]);
+}
+function cashIn(amount, ref, note, method){ const a=accountFor(method||'cash'); if(a) addMove(a.id, Math.abs(Number(amount)||0), 'in', ref, note); }
+function cashOut(amount, ref, note, method){ const a=accountFor(method||'cash'); if(a) addMove(a.id, -Math.abs(Number(amount)||0), 'out', ref, note); }
+function accountsTotal(){ return round2(accounts().reduce((s2,a)=>s2+accBalance(a.id),0)); }
+function accKindName(k){ return k==='bank' ? 'حساب بنكي' : (k==='wallet' ? 'محفظة' : 'خزنة نقدية'); }
+function accMoveName(k){ return k==='in' ? 'إيداع' : (k==='out' ? 'سحب' : (k==='transfer_in' ? 'تحويل داخل' : 'تحويل خارج')); }
+function openAccSheet(mode, id){ S.acc = { mode: mode, id: id || '' }; renderSheet(); }
+
+function accountsHTML(){
+  const list = accounts();
+  return `<div class="scroll">
+    <div class="screenhead"><button class="btn" data-act="nav" data-nav="more">رجوع</button><h1>الصندوق والحسابات</h1></div>
+    <div class="card"><div class="row"><div class="t"><div class="n">إجمالي الفلوس</div><div class="s">${list.length} حساب</div></div><div class="v" style="font-size:18px">${money(accountsTotal())}</div></div></div>
+    <div class="card" style="padding:2px 14px;margin-top:10px">
+      ${list.map(a=>`<div class="row" data-act="account" data-id="${a.id}">
+        <div class="t"><div class="n">${esc(a.name)}</div><div class="s">${accKindName(a.kind)}</div></div>
+        <div class="v" style="color:${accBalance(a.id)<0?'var(--red)':'var(--ink)'}">${money(accBalance(a.id))}</div>
+      </div>`).join('') || `<div class="empty">أضف خزنة أو حساب بنكي</div>`}
+    </div>
+    <div style="display:flex;gap:10px;margin-top:10px">
+      <button class="btn gold" style="flex:1;justify-content:center" data-act="newacc">+ حساب</button>
+      <button class="btn" style="flex:1;justify-content:center" data-act="acctx">تحويل</button>
+    </div>
+    <div class="muted" style="margin:10px 2px">البيع النقدي والتحصيل يدخلوا الخزنة، والمصروفات وفواتير الشراء تخرج منها، والآجل يتحرك على حساب العميل.</div>
+  </div>`;
+}
+
+function accountHTML(id){
+  const a = DB.one('SELECT * FROM accounts WHERE id=?',[id]); if(!a) return accountsHTML();
+  const moves = DB.all('SELECT * FROM account_moves WHERE account_id=? ORDER BY created_at DESC LIMIT 60',[id]);
+  const bal = accBalance(id);
+  return `<div class="scroll">
+    <div class="screenhead"><button class="btn" data-act="nav" data-nav="accounts">رجوع</button><h1>${esc(a.name)}</h1></div>
+    <div class="card"><div class="row"><div class="t"><div class="n">الرصيد</div><div class="s">${accKindName(a.kind)}${Number(a.opening)?' · افتتاحي '+fmt(a.opening):''}</div></div><div class="v" style="font-size:18px;color:${bal<0?'var(--red)':'var(--ink)'}">${money(bal)}</div></div></div>
+    <div style="display:flex;gap:8px;margin-top:10px">
+      <button class="btn gold" style="flex:1;justify-content:center" data-act="accdep" data-id="${a.id}">إيداع</button>
+      <button class="btn" style="flex:1;justify-content:center" data-act="accwd" data-id="${a.id}">سحب</button>
+      <button class="btn" style="flex:1;justify-content:center" data-act="acctx" data-id="${a.id}">تحويل</button>
+    </div>
+    <div class="sec-title">الحركة</div>
+    <div class="card" style="padding:2px 14px">
+      ${moves.map(m=>`<div class="row"><div class="t"><div class="n">${accMoveName(m.kind)}${m.note?' — '+esc(m.note):''}</div><div class="s">${dt(m.created_at)}${m.ref?' · '+esc(m.ref):''}</div></div><div class="v" style="color:${Number(m.amount)<0?'var(--red)':'var(--green)'}"><span dir="ltr">${Number(m.amount)<0?'−':'+'}${fmt(Math.abs(Number(m.amount)))}</span> ${cur()}</div></div>`).join('') || `<div class="empty">لا حركة بعد</div>`}
+    </div>
+  </div>`;
+}
+
+function accSheetHTML(){
+  const e = S.acc; if(!e) return '';
+  const list = accounts();
+  const back = `<button class="btn" style="width:100%;justify-content:center;margin-top:8px" data-act="closesheet">رجوع</button>`;
+  if(e.mode==='new'){
+    return `<div class="sheet"><h3>حساب جديد</h3>
+      <div class="field"><label>الاسم</label><input id="ac_name" placeholder="الخزنة أو اسم البنك"></div>
+      <div class="field"><label>النوع</label><select id="ac_kind"><option value="cash">خزنة نقدية</option><option value="bank">حساب بنكي</option></select></div>
+      <div class="field"><label>رصيد افتتاحي (${cur()})</label><input id="ac_opening" type="number" inputmode="decimal" value="0"></div>
+      <button class="paybtn" data-act="saveacc">حفظ</button>${back}</div>`;
+  }
+  if(e.mode==='deposit'||e.mode==='withdraw'){
+    const a = DB.one('SELECT * FROM accounts WHERE id=?',[e.id]);
+    return `<div class="sheet"><h3>${e.mode==='deposit'?'إيداع في':'سحب من'} ${esc(a?a.name:'')}</h3>
+      <div class="field"><label>المبلغ (${cur()})</label><input id="ac_amount" type="number" inputmode="decimal" placeholder="0"></div>
+      <div class="field"><label>ملاحظة</label><input id="ac_note" placeholder="سبب الحركة"></div>
+      <button class="paybtn" data-act="accmove">حفظ</button>${back}</div>`;
+  }
+  if(e.mode==='transfer'){
+    return `<div class="sheet"><h3>تحويل بين الحسابات</h3>
+      <div class="field"><label>من</label><select id="ac_from">${list.map(a=>`<option value="${a.id}" ${e.id===a.id?'selected':''}>${esc(a.name)} — ${fmt(accBalance(a.id))}</option>`).join('')}</select></div>
+      <div class="field"><label>إلى</label><select id="ac_to">${list.map(a=>`<option value="${a.id}">${esc(a.name)}</option>`).join('')}</select></div>
+      <div class="field"><label>المبلغ (${cur()})</label><input id="ac_amount" type="number" inputmode="decimal" placeholder="0"></div>
+      <div class="field"><label>ملاحظة</label><input id="ac_note" placeholder="اختياري"></div>
+      <button class="paybtn" data-act="acctransfer">تحويل</button>${back}</div>`;
+  }
+  return '';
+}
+
+function saveAccount(){
+  const name=(($('#ac_name')||{}).value||'').trim(); if(!name){ toast('اكتب اسم الحساب'); return; }
+  const kind=(($('#ac_kind')||{}).value||'cash');
+  const opening=Number(($('#ac_opening')||{}).value)||0;
+  const id=DB.uuid();
+  DB.run('INSERT INTO accounts(id,name,kind,opening,note,sort,created_at) VALUES(?,?,?,?,?,?,?)',[id,name,kind,round2(opening),'',accounts().length,DB.now()]);
+  DB.logChange('account', id, 'create', { name, kind, opening });
+  S.acc=null; S.accId=id; S.tab='account'; toast('تم إنشاء الحساب'); render();
+}
+function saveAccMove(){
+  const e=S.acc; if(!e) return;
+  const amt=Number(($('#ac_amount')||{}).value)||0;
+  if(amt<=0){ toast('اكتب مبلغ أكبر من صفر'); return; }
+  const note=(($('#ac_note')||{}).value||'').trim();
+  addMove(e.id, e.mode==='deposit'?amt:-amt, e.mode==='deposit'?'in':'out', '', note);
+  DB.logChange('account', e.id, e.mode==='deposit'?'deposit':'withdraw', { amount:amt, note });
+  S.acc=null; S.accId=e.id; S.tab='account'; toast(e.mode==='deposit'?'تم الإيداع':'تم السحب'); render();
+}
+function saveAccTransfer(){
+  const e=S.acc; if(!e) return;
+  const from=(($('#ac_from')||{}).value||''), to=(($('#ac_to')||{}).value||'');
+  const amt=Number(($('#ac_amount')||{}).value)||0;
+  const note=(($('#ac_note')||{}).value||'').trim();
+  if(!from || !to || from===to){ toast('اختر حسابين مختلفين'); return; }
+  if(amt<=0){ toast('اكتب مبلغ أكبر من صفر'); return; }
+  const ref='تحويل '+fmt(amt)+' '+cur();
+  addMove(from, -amt, 'transfer_out', ref, note);
+  addMove(to, amt, 'transfer_in', ref, note);
+  DB.logChange('account', from, 'transfer_out', { to, amount:amt });
+  DB.logChange('account', to, 'transfer_in', { from, amount:amt });
+  S.acc=null; S.accId=from; S.tab='account'; toast('تم التحويل'); render();
+}
+
 function renderSheet(){
   const el = $('#sheet');
-  if(S.edit || S.payOpen || S.pin){ const t=document.querySelector('.toast'); if(t){ clearTimeout(t._h); t.classList.remove('on'); } }
+  if(S.edit || S.payOpen || S.pin || S.acc){ const t=document.querySelector('.toast'); if(t){ clearTimeout(t._h); t.classList.remove('on'); } }
   if(S.pin){ el.hidden=false; el.innerHTML=pinScreenHTML(); return; }
+  if(S.acc){ el.hidden=false; el.innerHTML=accSheetHTML(); return; }
   if(S.edit){ el.hidden=false; el.innerHTML = editSheetHTML(); return; }
   if(!S.payOpen){ el.hidden=true; el.innerHTML=''; return; }
   el.hidden=false;
@@ -260,6 +383,7 @@ function doPay(){
     DB.run('UPDATE customers SET balance=balance+? WHERE id=?',[due, customerId]);
     DB.logChange('customer', customerId, 'credit_charge', { invoice:num, amount:due });
   }
+  if(paid > 0) cashIn(paid, 'فاتورة #'+num, METHODS[method]||'', method);
   DB.logChange('invoice', id, 'create', { number:num, total, method, status, due });
   S.cart = []; S.payOpen = false; S.disc = 0; S.edit = null; S.lastInvoice = id; S.tab='receipt';
   render();
@@ -428,6 +552,7 @@ function saveExpense(){
   if(amt <= 0){ toast('اكتب مبلغ المصروف'); return; }
   const id = DB.uuid(), at = DB.now();
   DB.run('INSERT INTO expenses(id,category,amount,note,created_at,device) VALUES(?,?,?,?,?,?)',[id, cat, round2(amt), note, at, DB.deviceId()]);
+  cashOut(amt, 'مصروف — '+cat, note, 'cash');
   DB.logChange('expense', id, 'create', { category: cat, amount: round2(amt) });
   S.expForm = null; S.tab = 'expenses';
   toast('تم حفظ المصروف');
@@ -503,6 +628,7 @@ function doReturn(){
     DB.run('UPDATE customers SET balance=balance-? WHERE id=?', [total, inv.customer_id]);
     DB.logChange('customer', inv.customer_id, 'return_credit', { returnNo: num, amount: total });
   }
+  if(S.ret.method !== 'credit') cashOut(total, 'مرتجع #'+num, '', 'cash');
   DB.logChange('return', id, 'create', { invoice: inv.number, total, method: S.ret.method });
   S.ret = null; S.invoiceId = inv.id; S.tab = 'invoice';
   toast('تم تسجيل المرتجع');
@@ -709,6 +835,7 @@ function savePurchase(){
     DB.logChange('product', l.product_id, 'stock_in', { qty:l.qty, cost:l.cost, purchase:num });
   });
   if(!paid && sup) DB.run('UPDATE suppliers SET balance=COALESCE(balance,0)+? WHERE id=?', [total, sup]);
+  if(paid) cashOut(total, 'فاتورة شراء #'+num, '', 'cash');
   DB.setSetting('purchase_seq', num+1);
   DB.logChange('purchase', id, 'create', { number:num, total, paid });
   S.pform = null; S.invSub = 'purchases'; S.tab = 'inventory';
@@ -1354,6 +1481,7 @@ function savePayment(id){
   const note = (($('#pay_note')||{}).value||'').trim();
   const pid = DB.uuid();
   DB.run('INSERT INTO customer_payments(id,customer_id,amount,note,created_at,device) VALUES(?,?,?,?,?,?)',[pid,id,amt,note,DB.now(),DB.deviceId()]);
+  cashIn(amt, 'دفعة عميل', note, 'cash');
   DB.run('UPDATE customers SET balance=balance-? WHERE id=?',[amt,id]);
   DB.logChange('customer', id, 'payment', { amount:amt, note });
   S.payCustomer=null;
@@ -1372,6 +1500,7 @@ function moreHTML(){
       <div class="row"><div class="t"><div class="n">البيانات</div><div class="s">محفوظة على الجهاز، تعمل بدون إنترنت</div></div></div>
       <div class="row" data-act="nav" data-nav="report"><div class="t"><div class="n">تنبيهات المخزون</div><div class="s">${lowStockCount()?lowStockCount()+' صنف تحت حد التنبيه':'كل الأصناف فوق حد التنبيه'}</div></div><div class="v" style="color:${lowStockCount()?'var(--red)':'var(--green)'}">${lowStockCount()?'تنبيه':'سليم'}</div></div>
       ${hideProfit()?'':`<div class="row" data-act="nav" data-nav="expenses"><div class="t"><div class="n">المصروفات</div><div class="s">إيجار، كهرباء، مرتبات — تُخصم من الربح</div></div><div class="v">فتح</div></div>`}
+      <div class="row" data-act="nav" data-nav="accounts"><div class="t"><div class="n">الصندوق والحسابات</div><div class="s">خزائن وحسابات بنكية وتحويل بينها</div></div><div class="v">${money(accountsTotal())}</div></div>
       <div class="row" data-act="printers"><div class="t"><div class="n">الطابعة الحرارية</div><div class="s">${esc(DB.setting('printer_address','') ? (DB.setting('printer_name','')||'طابعة مختارة') : 'لم يتم اختيار طابعة')}</div></div><div class="v">تغيير</div></div>
     </div>
     <div class="sec-title">قفل التطبيق</div>
@@ -1395,7 +1524,7 @@ function moreHTML(){
 }
 
 /* ---------- render ---------- */
-const SCREENS = { sale:saleHTML, products:inventoryHTML, inventory:inventoryHTML, productform:productFormHTML, purchaseform:purchaseFormHTML, purchase:()=>purchaseHTML(S.purchaseId), supplierform:supplierFormHTML, invoices:financeHTML, finance:financeHTML, customers:financeHTML, credit:financeHTML, labels:labelsHTML, plans:plansHTML, printers:printersHTML, customerform:customerFormHTML, customer:()=>customerHTML(S.customerId), invoice:()=>invoiceHTML(S.invoiceId), returnform:returnHTML, invoiceedit:invoiceEditHTML, expenses:expensesHTML, expenseform:expenseFormHTML, report:reportHTML, more:moreHTML, receipt:receiptHTML };
+const SCREENS = { sale:saleHTML, products:inventoryHTML, inventory:inventoryHTML, productform:productFormHTML, purchaseform:purchaseFormHTML, purchase:()=>purchaseHTML(S.purchaseId), supplierform:supplierFormHTML, invoices:financeHTML, finance:financeHTML, customers:financeHTML, credit:financeHTML, labels:labelsHTML, plans:plansHTML, printers:printersHTML, customerform:customerFormHTML, customer:()=>customerHTML(S.customerId), invoice:()=>invoiceHTML(S.invoiceId), returnform:returnHTML, invoiceedit:invoiceEditHTML, expenses:expensesHTML, expenseform:expenseFormHTML, report:reportHTML, more:moreHTML, receipt:receiptHTML, accounts:accountsHTML, account:()=>accountHTML(S.accId) };
 function render(){
   if(hideProfit() && (S.tab==='expenses'||S.tab==='expenseform')){ S.tab='more'; toast('المصروفات للمالك فقط'); }
   const tab = S.tab;
@@ -1431,7 +1560,15 @@ document.addEventListener('click', e=>{
     case 'pay': openPay(); break;
     case 'method': S.method=id; renderSheet(); break;
     case 'confirmpay': doPay(); break;
-    case 'closesheet': S.payOpen=false; S.edit=null; renderSheet(); break;
+    case 'closesheet': S.payOpen=false; S.edit=null; S.acc=null; renderSheet(); break;
+    case 'account': S.accId=id; S.tab='account'; render(); break;
+    case 'newacc': openAccSheet('new'); break;
+    case 'accdep': openAccSheet('deposit', id); break;
+    case 'accwd': openAccSheet('withdraw', id); break;
+    case 'acctx': openAccSheet('transfer', id); break;
+    case 'saveacc': saveAccount(); break;
+    case 'accmove': saveAccMove(); break;
+    case 'acctransfer': saveAccTransfer(); break;
     case 'pin': pinPress(id); break;
     case 'pindel': pinDel(); break;
     case 'pincancel': pinCancel(); break;

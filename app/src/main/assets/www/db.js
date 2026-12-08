@@ -60,6 +60,9 @@ const DB = (function(){
     qty REAL, price REAL, cost REAL DEFAULT 0, total REAL);
   CREATE INDEX IF NOT EXISTS ix_ret_inv ON invoice_returns(invoice_id);
   CREATE INDEX IF NOT EXISTS ix_ritems ON return_items(return_id);
+  CREATE TABLE IF NOT EXISTS accounts(id TEXT PRIMARY KEY, name TEXT, kind TEXT DEFAULT 'cash', opening REAL DEFAULT 0, note TEXT, sort INTEGER DEFAULT 0, created_at TEXT);
+  CREATE TABLE IF NOT EXISTS account_moves(id TEXT PRIMARY KEY, account_id TEXT, kind TEXT, amount REAL DEFAULT 0, ref TEXT, note TEXT, created_at TEXT, device TEXT);
+  CREATE INDEX IF NOT EXISTS ix_moves_acc ON account_moves(account_id);
   `;
 
   /* Old installs already have these tables without the newer columns; add them once. */
@@ -120,6 +123,21 @@ const DB = (function(){
     const seeded = one('SELECT COUNT(*) c FROM products');
     if(!bytes || !seeded || !seeded.c){ seed(); }
     else { const cc = one('SELECT COUNT(*) c FROM customers'); if(!cc || !cc.c) seedCustomers(); }
+    const accs = one('SELECT COUNT(*) c FROM accounts');
+    if(!accs || !accs.c){
+      /* Upgrading installs already have history: open the cash box with the net cash it should hold,
+         so the box is not a lie on the first day after the update. */
+      const q = (sql) => { try { const r = one(sql); return Number((r && r.v) || 0); } catch(e){ return 0; } };
+      const open = Math.round(100 * (
+        q("SELECT COALESCE(SUM(paid),0) v FROM invoices") +
+        q("SELECT COALESCE(SUM(amount),0) v FROM customer_payments") -
+        q("SELECT COALESCE(SUM(amount),0) v FROM expenses") -
+        q("SELECT COALESCE(SUM(paid),0) v FROM purchases") -
+        q("SELECT COALESCE(SUM(total),0) v FROM invoice_returns WHERE method<>'credit'")
+      )) / 100;
+      run('INSERT INTO accounts(id,name,kind,opening,note,sort,created_at) VALUES(?,?,?,?,?,?,?)',
+        [uuid(),'الخزنة الرئيسية','cash',open, open ? 'رصيد افتتاحي محسوب من الحركة السابقة' : '', 0, now()]);
+    }
     await saveBytes(db.export());
     ready = true;
     return true;
