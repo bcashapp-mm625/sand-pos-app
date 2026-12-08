@@ -1,0 +1,54 @@
+name: Android build
+on:
+  push:
+    branches: [main]
+    paths: ['app/**', '.github/workflows/android.yml', 'build.gradle.kts', 'settings.gradle.kts', 'gradle.properties']
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: bcashapp-mm625/bcash-keys
+          token: ${{ secrets.KEYS_PAT }}
+          path: keys
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: 17 }
+      - uses: gradle/actions/setup-gradle@v4
+        with: { gradle-version: 8.7 }
+      - run: gradle assembleRelease --no-daemon
+      - name: Name the APK
+        run: |
+          mkdir -p out
+          VER=$(grep -m1 versionName app/build.gradle.kts | sed 's/.*"\(.*\)".*/\1/')
+          CODE=$(grep -m1 versionCode app/build.gradle.kts | grep -o '[0-9]\+')
+          cp app/build/outputs/apk/release/app-release.apk out/SAND-POS-$VER.apk
+          echo "VER=$VER" >> $GITHUB_ENV
+          echo "CODE=$CODE" >> $GITHUB_ENV
+      - uses: actions/upload-artifact@v4
+        with:
+          name: apks
+          path: out/*.apk
+      - name: Publish release
+        if: contains(github.event.head_commit.message, '[release]') || github.event_name == 'workflow_dispatch'
+        env: { GH_TOKEN: "${{ secrets.GITHUB_TOKEN }}" }
+        run: |
+          gh release create v$VER out/SAND-POS-$VER.apk --target ${{ github.sha }} \
+            --title "سند POS v$VER" \
+            --notes "تطبيق سند للمخزون ونقطة البيع — الإصدار $VER" \
+            || gh release upload v$VER out/SAND-POS-$VER.apk --clobber
+      - name: Update version.json
+        if: contains(github.event.head_commit.message, '[release]') || github.event_name == 'workflow_dispatch'
+        run: |
+          cat > version.json <<JSON
+          {"version":"$VER","versionCode":$CODE,"url":"https://github.com/${{ github.repository }}/releases/download/v$VER/SAND-POS-$VER.apk","notes":"تحديث سند POS $VER"}
+          JSON
+          git config user.name "sand-pos-bot"
+          git config user.email "bot@users.noreply.github.com"
+          git add version.json
+          git commit -m "version.json -> $VER" || true
+          git push || true

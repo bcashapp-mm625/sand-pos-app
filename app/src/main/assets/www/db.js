@@ -1,0 +1,84 @@
+/* Local database: SQLite in the app, stored as a single file in IndexedDB.
+   Every read and write is local. Nothing here touches the network.
+   Rows use UUIDs and every write appends to changelog, so a sync layer can be added later. */
+const DB = (function(){
+  let db = null, saveTimer = null, ready = false;
+  const DBNAME='sandpos', STORE='files', KEY='db.sqlite';
+
+  const idb = () => new Promise((res,rej)=>{ const r=indexedDB.open(DBNAME,1); r.onupgradeneeded=()=>r.result.createObjectStore(STORE); r.onsuccess=()=>res(r.result); r.onerror=()=>rej(r.error); });
+  const loadBytes = async () => { const d=await idb(); return new Promise((res,rej)=>{ const q=d.transaction(STORE,'readonly').objectStore(STORE).get(KEY); q.onsuccess=()=>res(q.result||null); q.onerror=()=>rej(q.error); }); };
+  const saveBytes = async (u8) => { const d=await idb(); return new Promise((res,rej)=>{ const tx=d.transaction(STORE,'readwrite'); tx.objectStore(STORE).put(u8,KEY); tx.oncomplete=()=>res(); tx.onerror=()=>rej(tx.error); }); };
+
+  const uuid = () => (crypto.randomUUID ? crypto.randomUUID() : 'id-'+Date.now()+'-'+Math.random().toString(16).slice(2));
+  const now = () => new Date().toISOString();
+
+  function all(sql, p=[]){ const st=db.prepare(sql); st.bind(p); const out=[]; while(st.step()) out.push(st.getAsObject()); st.free(); return out; }
+  function one(sql, p=[]){ return all(sql,p)[0] || null; }
+  function run(sql, p=[]){ db.run(sql,p); scheduleSave(); }
+  function scheduleSave(){ clearTimeout(saveTimer); saveTimer = setTimeout(()=>{ saveBytes(db.export()).catch(e=>console.error('save failed',e)); }, 200); }
+
+  function logChange(entity, entityId, op, payload){
+    run('INSERT INTO changelog(id,entity,entity_id,op,at,device,payload) VALUES(?,?,?,?,?,?,?)',
+      [uuid(), entity, entityId||'', op, now(), deviceId(), JSON.stringify(payload||{})]);
+  }
+  function deviceId(){ const r = one("SELECT value FROM settings WHERE key='device_id'"); return r ? r.value : 'device'; }
+  function setting(key, fallback){ const r = one('SELECT value FROM settings WHERE key=?', [key]); return r ? r.value : fallback; }
+  function setSetting(key, value){ run('INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value', [key, String(value)]); }
+
+  const SCHEMA = `
+  CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT);
+  CREATE TABLE changelog(id TEXT PRIMARY KEY, entity TEXT, entity_id TEXT, op TEXT, at TEXT, device TEXT, payload TEXT);
+  CREATE TABLE categories(id TEXT PRIMARY KEY, name TEXT, sort INTEGER DEFAULT 0);
+  CREATE TABLE products(id TEXT PRIMARY KEY, name TEXT, barcode TEXT, category_id TEXT, unit TEXT,
+    price REAL DEFAULT 0, cost REAL DEFAULT 0, stock REAL DEFAULT 0, min_stock REAL DEFAULT 0,
+    created_at TEXT, updated_at TEXT);
+  CREATE TABLE customers(id TEXT PRIMARY KEY, name TEXT, phone TEXT, balance REAL DEFAULT 0);
+  CREATE TABLE invoices(id TEXT PRIMARY KEY, number INTEGER, kind TEXT DEFAULT 'sale', customer_id TEXT,
+    total REAL DEFAULT 0, paid REAL DEFAULT 0, pay_method TEXT, status TEXT DEFAULT 'paid',
+    note TEXT, created_at TEXT, device TEXT);
+  CREATE TABLE invoice_items(id TEXT PRIMARY KEY, invoice_id TEXT, product_id TEXT, name TEXT,
+    qty REAL, price REAL, cost REAL, total REAL);
+  CREATE INDEX ix_items_inv ON invoice_items(invoice_id);
+  CREATE INDEX ix_inv_created ON invoices(created_at);
+  `;
+
+  function seed(){
+    const cats = [['بقالة','grocery'],['مشروبات','drinks'],['عناية','care'],['منزل','home']];
+    const catIds = {};
+    cats.forEach(([name,key],i)=>{ const id=uuid(); catIds[key]=id; run('INSERT INTO categories(id,name,sort) VALUES(?,?,?)',[id,name,i]); });
+    const products = [
+      ['قهوة عربية 250 جم','coffee',145,95,24,'جم','drinks','6281000110011'],
+      ['عسل نحل 500 جم','honey',480,330,6,'جم','grocery','6281000110028'],
+      ['زيت زيتون 1 لتر','olive',320,240,12,'لتر','grocery','6281000110035'],
+      ['مياه معدنية 600 مل','water',12,6,140,'مل','drinks','6281000110042'],
+      ['شاي أسود 200 جم','tea',68,44,32,'جم','drinks','6281000110059'],
+      ['صابون سائل 1 لتر','soap',55,33,18,'لتر','care','6281000110066'],
+      ['أرز مصري 1 كجم','rice',38,26,50,'كجم','grocery','6281000110073'],
+      ['مناديل ورقية 200','tissue',25,15,9,'علبة','home','6281000110080']
+    ];
+    products.forEach(([name,key,price,cost,stock,unit,cat,barcode])=>{
+      run('INSERT INTO products(id,name,barcode,category_id,unit,price,cost,stock,min_stock,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)',
+        [uuid(),name,barcode,catIds[cat],unit,price,cost,stock,10,now(),now()]);
+    });
+    setSetting('shop_name','متجر سند');
+    setSetting('store_name','المخزن الرئيسي');
+    setSetting('invoice_seq','1');
+    setSetting('device_id', uuid());
+    setSetting('currency','ج.م');
+  }
+
+  async function init(){
+    if(ready) return true;
+    const SQL = await initSqlJs({ locateFile: f => 'vendor/' + f });
+    const bytes = await loadBytes();
+    db = bytes ? new SQL.Database(new Uint8Array(bytes)) : new SQL.Database();
+    if(!bytes){ db.exec(SCHEMA); seed(); await saveBytes(db.export()); }
+    ready = true;
+    return true;
+  }
+
+  return { init, all, one, run, uuid, now, logChange, setting, setSetting, deviceId,
+    exportBytes: ()=>db.export(),
+    async importBytes(u8){ db = new (await initSqlJs({locateFile:f=>'vendor/'+f})).Database(new Uint8Array(u8)); await saveBytes(db.export()); },
+    async saveNow(){ await saveBytes(db.export()); } };
+})();
