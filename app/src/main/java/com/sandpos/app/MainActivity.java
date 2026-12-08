@@ -2,9 +2,15 @@ package com.sandpos.app;
 
 import android.Manifest;
 import android.app.Activity;
+import android.app.DownloadManager;
 import android.content.ClipData;
+import android.content.BroadcastReceiver;
 import android.content.ClipboardManager;
+import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.pm.PackageManager;
+import android.os.Environment;
 import android.graphics.Typeface;
 import android.net.Uri;
 import android.os.Bundle;
@@ -26,6 +32,8 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import java.io.ByteArrayInputStream;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.InputStream;
@@ -43,6 +51,28 @@ public class MainActivity extends Activity {
     private FrameLayout root;
     private WebView web;
     private volatile String stage = "بداية التشغيل";
+    private final ExecutorService io = Executors.newSingleThreadExecutor();
+    private long downloadId = -1;
+    private boolean downloadReceiverOn = false;
+
+    /** Registered only when an update download actually starts, never at launch. */
+    private final BroadcastReceiver onDownloaded = new BroadcastReceiver() {
+        @Override public void onReceive(Context ctx, Intent intent) {
+            try {
+                if (intent == null || !DownloadManager.ACTION_DOWNLOAD_COMPLETE.equals(intent.getAction())) return;
+                long id = intent.getLongExtra(DownloadManager.EXTRA_DOWNLOAD_ID, -1);
+                if (id != downloadId) return;
+                DownloadManager dm = (DownloadManager) getSystemService(DOWNLOAD_SERVICE);
+                if (dm == null) return;
+                android.net.Uri uri = dm.getUriForDownloadedFile(id);
+                if (uri == null) return;
+                Intent i = new Intent(Intent.ACTION_VIEW);
+                i.setDataAndType(uri, "application/vnd.android.package-archive");
+                i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+                startActivity(i);
+            } catch (Throwable ignored) { }
+        }
+    };
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
@@ -86,6 +116,7 @@ public class MainActivity extends Activity {
             @Override public void onPageFinished(WebView v, String url) {
                 // Everything that needs a permission waits until the shop screen exists.
                 try { v.postDelayed(MainActivity.this::askNotificationPermission, 800); } catch (Throwable ignored) { }
+                try { v.postDelayed(MainActivity.this::checkForUpdate, 1500); } catch (Throwable ignored) { }
             }
             @Override public boolean onRenderProcessGone(WebView v, RenderProcessGoneDetail detail) {
                 showError("توقف محرك العرض", "أغلق التطبيق وافتحه مرة أخرى.");
@@ -126,6 +157,26 @@ public class MainActivity extends Activity {
         if (n.endsWith(".png")) return "image/png";
         if (n.endsWith(".svg")) return "image/svg+xml";
         return "application/octet-stream";
+    }
+
+    private void checkForUpdate() {
+        try {
+            io.execute(() -> {
+                try {
+                    final UpdateCheck.Info info = UpdateCheck.fetch();
+                    if (!UpdateCheck.isNewer(info)) return;
+                    runOnUiThread(() -> {
+                        try {
+                            if (web != null) web.evaluateJavascript("window.SAND_UPDATE&&window.SAND_UPDATE(" + json(info) + ")", null);
+                        } catch (Throwable ignored) { }
+                    });
+                } catch (Throwable ignored) { }
+            });
+        } catch (Throwable ignored) { }
+    }
+
+    private String json(UpdateCheck.Info i) {
+        return "{\"version\":\"" + i.version + "\",\"versionCode\":" + i.code + ",\"url\":\"" + i.url + "\",\"notes\":\"" + i.notes.replace("\"", "'") + "\"}";
     }
 
     private void askNotificationPermission() {
@@ -247,6 +298,17 @@ public class MainActivity extends Activity {
         try { new File(getFilesDir(), CRASH_FILE).delete(); } catch (Throwable ignored) { }
     }
 
+    @Override protected void onResume() {
+        super.onResume();
+        try { if (web != null) checkForUpdate(); } catch (Throwable ignored) { }
+    }
+
+    @Override protected void onDestroy() {
+        try { if (downloadReceiverOn) unregisterReceiver(onDownloaded); } catch (Throwable ignored) { }
+        downloadReceiverOn = false;
+        super.onDestroy();
+    }
+
     @Override public void onBackPressed() {
         if (web != null && web.canGoBack()) web.goBack(); else super.onBackPressed();
     }
@@ -255,6 +317,30 @@ public class MainActivity extends Activity {
     public class Bridge {
         @JavascriptInterface public String version() { return BuildConfig.VERSION_NAME; }
         @JavascriptInterface public int versionCode() { return BuildConfig.VERSION_CODE; }
+
+        @JavascriptInterface public void checkNow() { checkForUpdate(); }
+
+        @JavascriptInterface public void install(final String url) {
+            runOnUiThread(() -> {
+                try {
+                    IntentFilter f = new IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE);
+                    if (!downloadReceiverOn) {
+                        if (android.os.Build.VERSION.SDK_INT >= 33) registerReceiver(onDownloaded, f, Context.RECEIVER_EXPORTED);
+                        else registerReceiver(onDownloaded, f);
+                        downloadReceiverOn = true;
+                    }
+                    DownloadManager.Request req = new DownloadManager.Request(android.net.Uri.parse(url));
+                    req.setTitle("SAND — تحديث التطبيق");
+                    req.setDescription("تنزيل النسخة الجديدة");
+                    req.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
+                    req.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, "sand-pos-update.apk");
+                    DownloadManager dm = (DownloadManager) getSystemService(DOWNLOAD_SERVICE);
+                    if (dm != null) downloadId = dm.enqueue(req);
+                } catch (Throwable t) {
+                    android.widget.Toast.makeText(MainActivity.this, "تعذّر التنزيل: " + t.getMessage(), android.widget.Toast.LENGTH_LONG).show();
+                }
+            });
+        }
 
         @JavascriptInterface public String printers() {
             try { return Printer.list(MainActivity.this); } catch (Throwable t) { return "[]"; }
