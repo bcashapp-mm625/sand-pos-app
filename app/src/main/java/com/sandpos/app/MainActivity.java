@@ -493,6 +493,21 @@ public class MainActivity extends Activity {
         }
 
         /** A page-level error: it does not end the process, but it explains a frozen screen later. */
+        @JavascriptInterface public void shareText(final String text) {
+            try {
+                runOnUiThread(() -> {
+                    try {
+                        Intent send = new Intent(Intent.ACTION_SEND);
+                        send.setType("text/plain");
+                        send.putExtra(Intent.EXTRA_TEXT, text == null ? "" : text);
+                        Intent chooser = Intent.createChooser(send, "مشاركة");
+                        chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                        MainActivity.this.startActivity(chooser);
+                    } catch (Throwable t) { appendLog(JS_LOG, "shareText: " + t); }
+                });
+            } catch (Throwable t) { appendLog(JS_LOG, "shareText outer: " + t); }
+        }
+
         @JavascriptInterface public void jsError(final String text) {
             try { appendLog(JS_LOG, String.valueOf(text)); } catch (Throwable ignored) { }
         }

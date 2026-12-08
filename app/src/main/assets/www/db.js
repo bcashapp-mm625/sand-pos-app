@@ -71,6 +71,7 @@ const DB = (function(){
   CREATE TABLE IF NOT EXISTS stocktakes(id TEXT PRIMARY KEY, number INTEGER, warehouse_id TEXT, note TEXT, diff_value REAL DEFAULT 0, created_at TEXT, device TEXT);
   CREATE TABLE IF NOT EXISTS stocktake_items(id TEXT PRIMARY KEY, stocktake_id TEXT, product_id TEXT, name TEXT, expected REAL, counted REAL, diff REAL, cost REAL);
   CREATE INDEX IF NOT EXISTS ix_st_items ON stocktake_items(stocktake_id);
+  CREATE TABLE IF NOT EXISTS incomes(id TEXT PRIMARY KEY, source TEXT, amount REAL DEFAULT 0, note TEXT, created_at TEXT, device TEXT);
   `;
 
   /* Old installs already have these tables without the newer columns; add them once. */
