@@ -322,7 +322,7 @@ public class MainActivity extends Activity {
         }
     }
 
-    private void deleteFile(String name) {
+    private void removeFile(String name) {
         try { new File(getFilesDir(), name).delete(); } catch (Throwable ignored) { }
     }
 
@@ -351,7 +351,7 @@ public class MainActivity extends Activity {
 
     private String readCrash() { return readText(CRASH_FILE); }
 
-    private void clearCrash() { deleteFile(CRASH_FILE); }
+    private void clearCrash() { removeFile(CRASH_FILE); }
 
     @Override protected void onResume() {
         super.onResume();
@@ -363,7 +363,7 @@ public class MainActivity extends Activity {
 
     /** A clean step away from the screen removes the marker; a kill leaves it behind for the next launch. */
     @Override protected void onPause() {
-        try { deleteFile(RUN_FILE); } catch (Throwable ignored) { }
+        try { removeFile(RUN_FILE); } catch (Throwable ignored) { }
         super.onPause();
     }
 
