@@ -1,8 +1,10 @@
 package com.sandpos.app;
 
+import android.Manifest;
 import android.app.Activity;
 import android.content.ClipData;
 import android.content.ClipboardManager;
+import android.content.pm.PackageManager;
 import android.graphics.Typeface;
 import android.net.Uri;
 import android.os.Bundle;
@@ -81,6 +83,10 @@ public class MainActivity extends Activity {
                 String desc = err == null ? "" : (err.getDescription() + " (code " + err.getErrorCode() + ")");
                 showError("لم تُفتح الواجهة", req.getUrl() + "\n" + desc);
             }
+            @Override public void onPageFinished(WebView v, String url) {
+                // Everything that needs a permission waits until the shop screen exists.
+                try { v.postDelayed(MainActivity.this::askNotificationPermission, 800); } catch (Throwable ignored) { }
+            }
             @Override public boolean onRenderProcessGone(WebView v, RenderProcessGoneDetail detail) {
                 showError("توقف محرك العرض", "أغلق التطبيق وافتحه مرة أخرى.");
                 return true;
@@ -120,6 +126,15 @@ public class MainActivity extends Activity {
         if (n.endsWith(".png")) return "image/png";
         if (n.endsWith(".svg")) return "image/svg+xml";
         return "application/octet-stream";
+    }
+
+    private void askNotificationPermission() {
+        try {
+            if (android.os.Build.VERSION.SDK_INT >= 33
+                    && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 7);
+            }
+        } catch (Throwable ignored) { }
     }
 
     /* ---------- error screen ---------- */
@@ -236,9 +251,16 @@ public class MainActivity extends Activity {
         if (web != null && web.canGoBack()) web.goBack(); else super.onBackPressed();
     }
 
-    /** The only bridge methods in this build: the version, and a way to report a page error. */
+    /** Bridge: version, and one notification call. Nothing else in this build. */
     public class Bridge {
         @JavascriptInterface public String version() { return BuildConfig.VERSION_NAME; }
         @JavascriptInterface public int versionCode() { return BuildConfig.VERSION_CODE; }
+
+        @JavascriptInterface public void notify(final String title, final String body) {
+            runOnUiThread(() -> {
+                try { Notifications.alert(MainActivity.this, title == null ? "SAND" : title, body == null ? "" : body, 1); }
+                catch (Throwable ignored) { }
+            });
+        }
     }
 }

@@ -2,7 +2,7 @@
    APP_VERSION must match android/app/build.gradle.kts versionName.
    Screens: sale, products, purchases, suppliers, customers, credit, invoices, reports, more.
    All data local (SQLite in IndexedDB). Features gated through Plan.on(flag). */
-const APP_VERSION='0.9.1';
+const APP_VERSION='0.10.0';
 
 /* Any JavaScript failure is shown on screen instead of leaving a blank page. */
 function sandFatal(msg){
@@ -582,7 +582,7 @@ function printersHTML(){
     </div>`).join('');
   return `<div class="scroll">
     <div class="screenhead"><h1>الطابعة الحرارية</h1><button class="btn" data-act="nav" data-nav="more">رجوع</button></div>
-    <div class="card"><div class="muted">${window.SandNative && window.SandNative.printers ? 'اختَر طابعة مقترنة بالهاتف عبر البلوتوث.' : 'اختيار الطابعة يعمل داخل تطبيق أندرويد فقط. في المتصفح تظهر معاينة الطباعة.'}</div></div>
+    <div class="card"><div class="muted">${window.SandNative && window.SandNative.printers ? 'اختَر طابعة مقترنة بالهاتف عبر البلوتوث.' : (window.SandNative && window.SandNative.printText) ? 'اختَر طابعة مقترنة بالهاتف عبر البلوتوث.' : 'الطباعة المباشرة على الطابعة الحرارية ستُضاف في تحديث قادم — حالياً تظهر معاينة الطباعة.'}</div></div>
     <div class="card" style="padding:2px 14px;margin-top:10px">${rows || `<div class="empty">لا طابعات مقترنة</div>`}</div>
     ${saved?`<button class="btn" style="width:100%;justify-content:center;margin-top:10px" data-act="unpickprinter">إلغاء اختيار الطابعة</button>`:''}
     <button class="btn gold" style="width:100%;justify-content:center;margin-top:10px" data-act="testprint">طباعة تجريبية</button>
