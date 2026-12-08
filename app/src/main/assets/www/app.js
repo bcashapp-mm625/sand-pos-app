@@ -10,7 +10,7 @@ window.addEventListener('unhandledrejection', e => {
   try { const r = e.reason; if(window.SandNative && window.SandNative.jsError) window.SandNative.jsError('promise: ' + ((r && (r.stack||r.message)) || r)); } catch(x){}
 });
 
-const APP_VERSION='0.29.0';
+const APP_VERSION='0.30.0';
 
 /* Any JavaScript failure is shown on screen instead of leaving a blank page. */
 function sandFatal(msg){
@@ -1456,6 +1456,7 @@ function reportHTML(){
   const items = DB.one(`SELECT COALESCE(SUM(ii.qty),0) q FROM invoice_items ii JOIN invoices i ON i.id=ii.invoice_id WHERE ${span} AND i.status<>'canceled' AND i.kind<>'quote'`);
   const top = DB.all(`SELECT ii.name, SUM(ii.qty) q, SUM(ii.total) t FROM invoice_items ii JOIN invoices i ON i.id=ii.invoice_id WHERE ${span} AND i.status<>'canceled' AND i.kind<>'quote' GROUP BY ii.name ORDER BY t DESC LIMIT 6`);
   const byMethod = DB.all(`SELECT i.pay_method m, COUNT(*) n, SUM(i.total) t FROM invoices i WHERE ${span} AND i.status<>'canceled' AND i.kind<>'quote' GROUP BY i.pay_method ORDER BY t DESC`);
+  const visitsDoneN = DB.one(`SELECT COUNT(*) n FROM visits WHERE status='done' AND ${span.replace(/i\.created_at/g,'done_at')}`).n;
   const fxRows = DB.all(`SELECT i.fx_code code, COUNT(*) n, SUM(i.fx_amount) fa, SUM(i.paid) base FROM invoices i WHERE ${span} AND i.status<>'canceled' AND i.kind<>'quote' AND COALESCE(i.fx_code,'')<>'' GROUP BY i.fx_code ORDER BY base DESC`);
   const topCust = DB.all(`SELECT c.name, COUNT(*) n, SUM(i.total) t, SUM(i.due) d FROM invoices i JOIN customers c ON c.id=i.customer_id WHERE i.customer_id<>'' AND ${span} GROUP BY c.id ORDER BY t DESC LIMIT 5`);
   const low = DB.all(`SELECT * FROM products WHERE stock <= min_stock ORDER BY stock LIMIT 8`);
@@ -1497,6 +1498,9 @@ function reportHTML(){
 
     <div class="sec-title">حسب طريقة الدفع</div>
     <div class="card" style="padding:2px 14px">${byMethod.map(m=>`<div class="row"><div class="t"><div class="n">${METHODS[m.m]||m.m||'غير محدد'}</div><div class="s">${m.n} فاتورة</div></div><div class="v">${money(m.t)}</div></div>`).join('') || `<div class="empty">لا مبيعات في الفترة</div>`}</div>
+
+    <div class="sec-title">زيارات العملاء</div>
+    <div class="card"><div class="row"><div class="t"><div class="n">زيارات تمت في الفترة</div><div class="s">${visitsLate()?visitsLate()+' زيارة متأخرة لسه مخططة':'مفيش زيارات متأخرة'}</div></div><div class="v" style="font-size:16px">${visitsDoneN}</div></div></div>
 
     ${fxRows.length?`<div class="sec-title">مدفوعات بعملات تانية</div>
     <div class="card" style="padding:2px 14px">${fxRows.map(f=>`<div class="row"><div class="t"><div class="n">${esc(f.code)}</div><div class="s">${f.n} فاتورة</div></div><div class="v">${fmt(f.fa)} ${esc(f.code)}<div class="s" style="font-size:11px;color:var(--muted)">= ${fmt(f.base)} ${cur()}</div></div></div>`).join('')}</div>`:''}
@@ -2037,10 +2041,12 @@ function customerHTML(id){
       <div class="row"><div class="t"><div class="n">المستحق على العميل</div><div class="s">${esc(c.phone||'بدون رقم')}</div></div>
         <div class="v" style="font-size:18px;color:${Number(c.balance)>0?'var(--red)':'var(--green)'}">${money(c.balance)}</div></div>
     </div>
+    ${(()=>{ const v = nextVisit(c.id); return v ? `<div class="card" style="margin-top:10px"><div class="row"><div class="t"><div class="n">زيارة مخططة</div><div class="s">${esc(String(v.due_at||'').slice(0,10))}${v.note?' · '+esc(v.note):''}</div></div><button class="btn" data-act="donevisit" data-id="${v.id}">تم</button></div></div>` : ''; })()}
     <div style="display:flex;gap:10px;margin-top:10px">
       <button class="btn gold" style="flex:1;justify-content:center" data-act="editcustomer" data-id="${c.id}">تعديل البيانات</button>
       <button class="btn" style="flex:1;justify-content:center" data-act="openpay" data-id="${c.id}">تسجيل دفعة</button>
     </div>
+    <button class="btn" style="width:100%;justify-content:center;margin-top:8px" data-act="newvisitfor" data-id="${c.id}">زيارة جديدة للعميل</button>
     ${S.payCustomer===c.id?`<div class="card" style="margin-top:10px">
       <div class="field"><label>المبلغ المدفوع</label><input id="pay_amt" type="number" inputmode="decimal" placeholder="0"></div>
       <div class="field"><label>ملاحظة</label><input id="pay_note" placeholder="اختياري"></div>
@@ -2119,6 +2125,81 @@ function delCurrency(i){
   render();
 }
 
+/* ---------- customer visits ---------- */
+function visitList(kind){
+  if(kind==='done') return DB.all(`SELECT v.*, c.name cname FROM visits v LEFT JOIN customers c ON c.id=v.customer_id WHERE v.status='done' ORDER BY v.done_at DESC LIMIT 12`);
+  return DB.all(`SELECT v.*, c.name cname, c.phone cphone FROM visits v LEFT JOIN customers c ON c.id=v.customer_id WHERE v.status='planned' ORDER BY v.due_at`);
+}
+function visitsToday(){ return DB.one("SELECT COUNT(*) n FROM visits WHERE status='planned' AND date(due_at)=date('now','localtime')").n; }
+function visitsLate(){ return DB.one("SELECT COUNT(*) n FROM visits WHERE status='planned' AND date(due_at)<date('now','localtime')").n; }
+function visitsDone(n){ return DB.one(`SELECT COUNT(*) n FROM visits WHERE status='done' AND date(done_at) >= date('now','localtime','-${n-1} days')`).n; }
+function nextVisit(customerId){
+  return DB.one("SELECT * FROM visits WHERE status='planned' AND customer_id=? ORDER BY due_at LIMIT 1",[customerId]);
+}
+function visitsHTML(){
+  const plan = visitList('plan'), done = visitList('done');
+  const today = new Date(); const iso = today.toISOString().slice(0,10);
+  const row = v => {
+    const late = String(v.due_at||'').slice(0,10) < iso;
+    return `<div class="row"><div class="t"><div class="n">${esc(v.cname||'بدون عميل')}</div>
+      <div class="s">${esc(String(v.due_at||'').slice(0,10))}${late?' · متأخرة':''}${v.note?' · '+esc(v.note):''}</div></div>
+      <button class="btn" data-act="donevisit" data-id="${v.id}">تم</button>
+      <button class="btn" style="margin-inline-start:6px;color:var(--red)" data-act="delvisit" data-id="${v.id}">حذف</button></div>`;
+  };
+  return `<div class="scroll">
+    <div class="screenhead"><h1>زيارات العملاء</h1><button class="btn gold" data-act="newvisit">+ زيارة</button></div>
+    <div class="stat">
+      <div class="card"><div class="k">زيارات النهاردة</div><div class="num">${visitsToday()}</div></div>
+      <div class="card"><div class="k">متأخرة</div><div class="num" style="color:${visitsLate()?'var(--red)':'var(--ink)'}">${visitsLate()}</div></div>
+      <div class="card"><div class="k">تمّت في ٣٠ يوم</div><div class="num" style="color:var(--green)">${visitsDone(30)}</div></div>
+    </div>
+    <div class="sec-title">زيارات مخططة</div>
+    <div class="card" style="padding:2px 14px">${plan.map(row).join('') || `<div class="empty">مفيش زيارات مخططة — اعمل واحدة بزر + زيارة</div>`}</div>
+    <div class="sec-title">آخر الزيارات اللي تمت</div>
+    <div class="card" style="padding:2px 14px">${done.map(v=>`<div class="row"><div class="t"><div class="n">${esc(v.cname||'بدون عميل')}</div><div class="s">${esc(String(v.done_at||'').slice(0,10))}${v.outcome?' · '+esc(v.outcome):''}</div></div><div class="v" style="color:var(--green)">تمت</div></div>`).join('') || `<div class="empty">مفيش زيارات تمت بعد</div>`}</div>
+    <div class="muted" style="margin:0 2px 12px">الزيارة بتتسجل على العميل، وبتفضل مخططة لحد ما تضغط «تم». التذكير بيظهر في المزيد وعداد النهاردة هنا.</div>
+  </div>`;
+}
+function visitFormHTML(){
+  const f = S.visitForm || {};
+  const custs = DB.all('SELECT id,name FROM customers ORDER BY name');
+  const today = new Date(); const iso = new Date(today.getTime() - today.getTimezoneOffset()*60000).toISOString().slice(0,10);
+  return `<div class="scroll">
+    <div class="screenhead"><button class="btn" data-act="nav" data-nav="visits">رجوع</button><h1>زيارة جديدة</h1></div>
+    <div class="card">
+      <div class="field"><label>العميل</label><select id="v_cust">${custs.map(c=>`<option value="${c.id}" ${f.customer_id===c.id?'selected':''}>${esc(c.name)}</option>`).join('') || '<option value="">مفيش عملاء — ضيف عميل الأول</option>'}</select></div>
+      <div class="field"><label>تاريخ الزيارة</label><input id="v_due" type="date" value="${esc(f.due_at||iso)}"></div>
+      <div class="field"><label>ملاحظة (اختياري)</label><input id="v_note" value="${esc(f.note||'')}" placeholder="مثال: تحصيل حساب أو عرض أصناف جديدة"></div>
+    </div>
+    <button class="paybtn" data-act="savevisit">حفظ الزيارة</button>
+  </div>`;
+}
+function saveVisit(){
+  const cid = (($('#v_cust')||{}).value || '');
+  const due = (($('#v_due')||{}).value || '').trim();
+  const note = (($('#v_note')||{}).value || '').trim();
+  if(!cid){ toast('ضيف عميل الأول'); return; }
+  if(!due){ toast('اختار تاريخ الزيارة'); return; }
+  const id = DB.uuid();
+  DB.run("INSERT INTO visits(id,customer_id,due_at,note,status,created_at,device) VALUES(?,?,?,?, 'planned', ?, ?)",[id, cid, due, note, DB.now(), DB.deviceId()]);
+  DB.logChange('visit', id, 'create', { customer: cid, due });
+  S.visitForm = null; S.tab = 'visits';
+  toast('اتسجلت الزيارة');
+  render();
+}
+function doneVisit(id){
+  const v = DB.one('SELECT * FROM visits WHERE id=?',[id]); if(!v) return;
+  DB.run("UPDATE visits SET status='done', done_at=? WHERE id=?",[DB.now(), id]);
+  DB.logChange('visit', id, 'done', { customer: v.customer_id });
+  toast('الزيارة اتسجلت تمت');
+  render();
+}
+function delVisit(id){
+  DB.run('DELETE FROM visits WHERE id=?',[id]);
+  toast('اتشالت الزيارة');
+  render();
+}
+
 function moreHTML(){
   const plan = Plan.plan();
   return `<div class="scroll">
@@ -2133,6 +2214,7 @@ function moreHTML(){
       <div class="row" data-act="nav" data-nav="stocktake"><div class="t"><div class="n">الجرد الفعلي</div><div class="s">عدّ الأصناف وسجّل الفرق كتسوية</div></div><div class="v">فتح</div></div>
       <div class="row" data-act="nav" data-nav="warehouses"><div class="t"><div class="n">المخازن</div><div class="s">مخازن متعددة وتحويل بينها</div></div><div class="v">${warehouses().length}</div></div>
       <div class="row" data-act="nav" data-nav="accounts"><div class="t"><div class="n">الصندوق والحسابات</div><div class="s">خزائن وحسابات بنكية وتحويل بينها</div></div><div class="v">${money(accountsTotal())}</div></div>
+      <div class="row" data-act="nav" data-nav="visits"><div class="t"><div class="n">زيارات العملاء</div><div class="s">${visitsToday()?visitsToday()+' زيارة النهاردة':'مفيش زيارات النهاردة'}${visitsLate()?' · '+visitsLate()+' متأخرة':''}</div></div><div class="v" style="color:${visitsLate()?'var(--red)':'var(--muted)'}">${visitList('plan').length} مخططة</div></div>
       <div class="row" data-act="nav" data-nav="currencies"><div class="t"><div class="n">العملات</div><div class="s">${currencies().length?cur()+ ' + '+currencies().map(c=>c.code).join(', '):'عملة واحدة — '+cur()}</div></div><div class="v">${currencies().length} إضافية</div></div>
       <div class="row" data-act="taxset"><div class="t"><div class="n">الضريبة</div><div class="s">${taxRate()>0?'ضريبة '+taxRate()+'% على كل فاتورة':'مفيش ضريبة'}</div></div><div class="v">${taxRate()>0?taxRate()+'%':'تغيير'}</div></div>
       <div class="row" data-act="printers"><div class="t"><div class="n">الطابعة الحرارية</div><div class="s">${esc(DB.setting('printer_address','') ? (DB.setting('printer_name','')||'طابعة مختارة') : 'لم يتم اختيار طابعة')}</div></div><div class="v">تغيير</div></div>
@@ -2158,7 +2240,7 @@ function moreHTML(){
 }
 
 /* ---------- render ---------- */
-const SCREENS = { sale:saleHTML, products:inventoryHTML, inventory:inventoryHTML, productform:productFormHTML, purchaseform:purchaseFormHTML, purchase:()=>purchaseHTML(S.purchaseId), supplierform:supplierFormHTML, invoices:financeHTML, finance:financeHTML, customers:financeHTML, credit:financeHTML, labels:labelsHTML, plans:plansHTML, printers:printersHTML, customerform:customerFormHTML, customer:()=>customerHTML(S.customerId), invoice:()=>invoiceHTML(S.invoiceId), returnform:returnHTML, invoiceedit:invoiceEditHTML, expenses:expensesHTML, expenseform:expenseFormHTML, report:reportHTML, more:moreHTML, receipt:receiptHTML, accounts:accountsHTML, account:()=>accountHTML(S.accId), warehouses:warehousesHTML, warehouse:()=>warehouseHTML(S.whId), stocktake:stocktakeHTML, incomes:incomesHTML, incomeform:incomeFormHTML, quote:()=>quoteHTML(S.quoteId), purchaseorder:()=>purchaseOrderHTML(S.poId), currencies:currenciesHTML };
+const SCREENS = { sale:saleHTML, products:inventoryHTML, inventory:inventoryHTML, productform:productFormHTML, purchaseform:purchaseFormHTML, purchase:()=>purchaseHTML(S.purchaseId), supplierform:supplierFormHTML, invoices:financeHTML, finance:financeHTML, customers:financeHTML, credit:financeHTML, labels:labelsHTML, plans:plansHTML, printers:printersHTML, customerform:customerFormHTML, customer:()=>customerHTML(S.customerId), invoice:()=>invoiceHTML(S.invoiceId), returnform:returnHTML, invoiceedit:invoiceEditHTML, expenses:expensesHTML, expenseform:expenseFormHTML, report:reportHTML, more:moreHTML, receipt:receiptHTML, accounts:accountsHTML, account:()=>accountHTML(S.accId), warehouses:warehousesHTML, warehouse:()=>warehouseHTML(S.whId), stocktake:stocktakeHTML, incomes:incomesHTML, incomeform:incomeFormHTML, quote:()=>quoteHTML(S.quoteId), purchaseorder:()=>purchaseOrderHTML(S.poId), currencies:currenciesHTML, visits:visitsHTML, visitform:visitFormHTML };
 function render(){
   if(hideProfit() && ['expenses','expenseform','incomes','incomeform'].includes(S.tab)){ S.tab='more'; toast('الإيرادات والمصروفات للمالك فقط'); }
   const tab = S.tab;
@@ -2195,6 +2277,11 @@ document.addEventListener('click', e=>{
     case 'pay': openPay(); break;
     case 'method': S.method=id; S.payCur=''; S.payRecv=''; renderSheet(); break;
     case 'paycur': S.payCur = id||''; S.payRecv=''; renderSheet(); break;
+    case 'newvisit': S.visitForm=null; S.tab='visitform'; render(); break;
+    case 'newvisitfor': S.visitForm={customer_id:id}; S.tab='visitform'; render(); break;
+    case 'savevisit': saveVisit(); break;
+    case 'donevisit': doneVisit(id); break;
+    case 'delvisit': delVisit(id); break;
     case 'savecurbase': saveCurBase(); break;
     case 'addcur': addCurrency(); break;
     case 'delcur': delCurrency(id); break;
