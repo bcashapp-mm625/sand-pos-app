@@ -10,7 +10,7 @@ window.addEventListener('unhandledrejection', e => {
   try { const r = e.reason; if(window.SandNative && window.SandNative.jsError) window.SandNative.jsError('promise: ' + ((r && (r.stack||r.message)) || r)); } catch(x){}
 });
 
-const APP_VERSION='0.25.0';
+const APP_VERSION='0.26.0';
 
 /* Any JavaScript failure is shown on screen instead of leaving a blank page. */
 function sandFatal(msg){
@@ -22,7 +22,7 @@ function sandFatal(msg){
 }
 window.addEventListener('error', e => sandFatal((e.message||'') + ' — ' + String(e.filename||'').split('/').pop() + ':' + (e.lineno||'')));
 window.addEventListener('unhandledrejection', e => sandFatal(String((e.reason && e.reason.message) || e.reason || '')));
-const S = { tab:'sale', cart:[], cat:'all', q:'', form:null, invoiceId:null, lastInvoice:null, payOpen:false, method:'cash', invSub:'products', pform:null, sform:null, purchaseId:null, finSub:'invoices', creditId:'', payNow:'', customerId:null, custForm:null, payCustomer:null, rep:'today', labelQty:{}, printMode:null, disc:0, edit:null, ret:null, expForm:null, editInv:null, owner:false, pin:null, acc:null, accId:null, wh:null, whId:null, incForm:null, quoteId:null };
+const S = { tab:'sale', cart:[], cat:'all', q:'', form:null, invoiceId:null, lastInvoice:null, payOpen:false, method:'cash', invSub:'products', pform:null, sform:null, purchaseId:null, finSub:'invoices', creditId:'', payNow:'', customerId:null, custForm:null, payCustomer:null, rep:'today', labelQty:{}, printMode:null, disc:0, edit:null, ret:null, expForm:null, editInv:null, owner:false, pin:null, acc:null, accId:null, wh:null, whId:null, incForm:null, quoteId:null, poId:null };
 const $ = s => document.querySelector(s);
 const esc = s => String(s==null?'':s).replace(/[&<>"']/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const fmt = n => (Math.round((Number(n)||0)*100)/100).toFixed(2);
@@ -600,13 +600,14 @@ function receiptHTML(){
 
 /* ---------- products ---------- */
 function segHTML(){
-  const items = [['products','الأصناف'],['purchases','المشتريات'],['suppliers','الموردون']];
+  const items = [['products','الأصناف'],['purchases','المشتريات'],['orders','أوامر شراء'],['suppliers','الموردون']];
   return `<div class="seg">${items.map(([k,v])=>`<button class="seg-b ${S.invSub===k?'on':''}" data-act="invsub" data-id="${k}">${v}</button>`).join('')}</div>`;
 }
 
 function inventoryHTML(){
   const head = `<div class="screenhead"><h1>المخزون</h1>${S.invSub==='products'?`<button class="btn gold" data-act="newproduct">+ صنف جديد</button><button class="btn" data-act="nav" data-nav="stocktake">جرد</button><button class="btn" data-act="labels">ملصقات</button>`:''}${S.invSub==='purchases'?`<button class="btn gold" data-act="newpurchase">+ فاتورة شراء</button>`:''}${S.invSub==='suppliers'?`<button class="btn gold" data-act="newsupplier">+ مورد</button>`:''}</div>${segHTML()}`;
   if(S.invSub==='purchases') return `<div class="scroll">${head}${purchasesListHTML()}</div>`;
+  if(S.invSub==='orders') return `<div class="scroll">${head}${purchaseOrdersHTML()}</div>`;
   if(S.invSub==='suppliers') return `<div class="scroll">${head}${suppliersListHTML()}</div>`;
   return productsHTML(head);
 }
@@ -698,7 +699,7 @@ function quoteHTML(id){
     </div>
     <div class="muted" style="margin:8px 2px">عرض السعر مش بيخصم مخزون ولا بيدخل خزنة. لما العميل يوافق حوّله لفاتورة.</div>
     <button class="paybtn" style="margin-top:10px" data-act="usequote" data-id="${q.id}">حوّله لفاتورة</button>
-    <button class="btn gold" style="width:100%;justify-content:center;margin-top:10px" data-act="sharequote" data-id="${q.id}">مشاركة العرض</button>
+    <button class="btn" style="width:100%;justify-content:center;margin-top:10px" data-act="sharequote" data-id="${q.id}">مشاركة العرض</button>
     <button class="btn" style="width:100%;justify-content:center;margin-top:10px;color:var(--red)" data-act="delquote" data-id="${q.id}">حذف العرض</button>
   </div>`;
 }
@@ -1090,12 +1091,61 @@ function suppliersListHTML(){
 }
 
 function purchasesListHTML(){
-  const list = DB.all(`SELECT p.*, s.name AS supplier FROM purchases p LEFT JOIN suppliers s ON s.id=p.supplier_id ORDER BY p.created_at DESC LIMIT 50`);
+  const list = DB.all(`SELECT p.*, s.name AS supplier FROM purchases p LEFT JOIN suppliers s ON s.id=p.supplier_id WHERE COALESCE(p.kind,'sale')<>'order' ORDER BY p.created_at DESC LIMIT 50`);
   const rows = list.map(p=>`<div class="row" data-act="purchase" data-id="${p.id}">
       <div class="t"><div class="n">شراء #${p.number}</div><div class="s">${esc(p.supplier||'بدون مورد')} · ${dt(p.created_at)} · ${p.status==='paid'?'مدفوعة':'آجلة'}</div></div>
       <div class="v">${money(p.total)}</div>
     </div>`).join('') || `<div class="empty">لا توجد فواتير شراء</div>`;
   return `<div class="card" style="padding:2px 14px;margin-top:10px">${rows}</div>`;
+}
+
+function purchaseOrdersHTML(){
+  const rows = DB.all(`SELECT p.*, s.name AS supplier FROM purchases p LEFT JOIN suppliers s ON s.id=p.supplier_id WHERE p.kind='order' ORDER BY p.created_at DESC LIMIT 60`);
+  return `<div class="card" style="padding:2px 14px;margin-top:10px">
+    ${rows.map(o=>`<div class="row" data-act="purchaseorder" data-id="${o.id}"><div class="t"><div class="n">أمر شراء #${o.number}${o.status==='converted'?' · اتحول':''}</div><div class="s">${esc(o.supplier||'بدون مورد')} · ${dt(o.created_at)}</div></div><div class="v">${money(o.total)}</div></div>`).join('') || `<div class="empty">لا أوامر شراء بعد — اعمل واحد من "فاتورة شراء" بزر حفظ كأمر شراء</div>`}
+  </div>`;
+}
+function purchaseOrderHTML(id){
+  const o = DB.one("SELECT p.*, s.name AS supplier FROM purchases p LEFT JOIN suppliers s ON s.id=p.supplier_id WHERE p.id=?",[id]);
+  if(!o) return inventoryHTML();
+  const items = DB.all('SELECT * FROM purchase_items WHERE purchase_id=?',[id]);
+  return `<div class="scroll">
+    <div class="screenhead"><button class="btn" data-act="invsub" data-id="orders">رجوع</button><h1>أمر شراء #${o.number}</h1></div>
+    <div class="card">
+      <div class="row"><div class="t"><div class="n">${esc(o.supplier||'بدون مورد')}</div><div class="s">${dt(o.created_at)}</div></div><div class="v" style="font-size:16px">${money(o.total)}</div></div>
+      ${items.map(it=>`<div class="row"><div class="t"><div class="n">${esc(it.name)}</div><div class="s">${Number(it.qty)} × ${fmt(it.cost)}</div></div><div class="v">${money(it.total)}</div></div>`).join('')}
+    </div>
+    <div class="muted" style="margin:8px 2px">أمر الشراء مش بيدخل مخزون ولا بيدفع فلوس. لما البضاعة توصل حوّله لفاتورة شراء وادخل الكميات.</div>
+    <button class="paybtn" style="margin-top:10px" data-act="usepo" data-id="${o.id}">حوّله لفاتورة شراء</button>
+    <button class="btn" style="width:100%;justify-content:center;margin-top:10px;color:var(--red)" data-act="delpo" data-id="${o.id}">حذف الأمر</button>
+  </div>`;
+}
+function savePurchaseOrder(){
+  const f = S.pform; if(!f || !f.lines.length){ toast('أضف صنفاً واحداً على الأقل'); return; }
+  const sup = document.getElementById('pf_supplier') ? document.getElementById('pf_supplier').value : '';
+  const total = f.lines.reduce((a,l)=>a+l.qty*l.cost,0);
+  const num = Number(DB.setting('po_seq','1'));
+  const id = DB.uuid();
+  DB.run('INSERT INTO purchases(id,number,supplier_id,total,paid,status,created_at,device,kind) VALUES(?,?,?,?,?,?,?,?,?)',
+    [id, num, sup||null, total, 0, 'open', DB.now(), DB.deviceId(), 'order']);
+  f.lines.forEach(l=>{
+    DB.run('INSERT INTO purchase_items(id,purchase_id,product_id,name,qty,cost,total) VALUES(?,?,?,?,?,?,?)',
+      [DB.uuid(), id, l.product_id, l.name, l.qty, l.cost, l.qty*l.cost]);
+  });
+  DB.setSetting('po_seq', num+1);
+  DB.logChange('purchase_order', id, 'create', { number:num, total });
+  S.pform = null; S.invSub = 'orders'; S.tab = 'inventory';
+  toast('تم حفظ أمر الشراء #'+num);
+  render();
+}
+function usePurchaseOrder(id){
+  const o = DB.one("SELECT * FROM purchases WHERE id=? AND kind='order'",[id]); if(!o) return;
+  const items = DB.all('SELECT * FROM purchase_items WHERE purchase_id=?',[id]);
+  if(!items.length){ toast('الأمر فاضي'); return; }
+  S.pform = { supplier_id: o.supplier_id||'', paid: true, lines: items.map(it=>({ product_id: it.product_id, name: it.name, qty: Number(it.qty), cost: Number(it.cost) })) };
+  DB.run("UPDATE purchases SET status='converted' WHERE id=?",[id]);
+  S.tab = 'purchaseform'; toast('الأمر اتحمل في فاتورة الشراء — راجع الكميات واحفظ');
+  render();
 }
 
 function purchaseFormHTML(){
@@ -1122,6 +1172,7 @@ function purchaseFormHTML(){
       <div class="row"><div class="t"><div class="n">مدفوعة بالكامل</div><div class="s">إن لم تكن مدفوعة، يُضاف المبلغ على رصيد المورد</div></div><input type="checkbox" id="pf_paid" ${f.paid?'checked':''} style="width:22px;height:22px"></div>
     </div>
     <button class="paybtn" style="margin-top:10px" data-act="savepurchase">حفظ فاتورة الشراء</button>
+    <button class="btn" style="width:100%;justify-content:center;margin-top:10px" data-act="savepo">حفظ كأمر شراء (بدون إضافة للمخزون)</button>
   </div>`;
 }
 
@@ -1852,7 +1903,7 @@ function moreHTML(){
 }
 
 /* ---------- render ---------- */
-const SCREENS = { sale:saleHTML, products:inventoryHTML, inventory:inventoryHTML, productform:productFormHTML, purchaseform:purchaseFormHTML, purchase:()=>purchaseHTML(S.purchaseId), supplierform:supplierFormHTML, invoices:financeHTML, finance:financeHTML, customers:financeHTML, credit:financeHTML, labels:labelsHTML, plans:plansHTML, printers:printersHTML, customerform:customerFormHTML, customer:()=>customerHTML(S.customerId), invoice:()=>invoiceHTML(S.invoiceId), returnform:returnHTML, invoiceedit:invoiceEditHTML, expenses:expensesHTML, expenseform:expenseFormHTML, report:reportHTML, more:moreHTML, receipt:receiptHTML, accounts:accountsHTML, account:()=>accountHTML(S.accId), warehouses:warehousesHTML, warehouse:()=>warehouseHTML(S.whId), stocktake:stocktakeHTML, incomes:incomesHTML, incomeform:incomeFormHTML, quote:()=>quoteHTML(S.quoteId) };
+const SCREENS = { sale:saleHTML, products:inventoryHTML, inventory:inventoryHTML, productform:productFormHTML, purchaseform:purchaseFormHTML, purchase:()=>purchaseHTML(S.purchaseId), supplierform:supplierFormHTML, invoices:financeHTML, finance:financeHTML, customers:financeHTML, credit:financeHTML, labels:labelsHTML, plans:plansHTML, printers:printersHTML, customerform:customerFormHTML, customer:()=>customerHTML(S.customerId), invoice:()=>invoiceHTML(S.invoiceId), returnform:returnHTML, invoiceedit:invoiceEditHTML, expenses:expensesHTML, expenseform:expenseFormHTML, report:reportHTML, more:moreHTML, receipt:receiptHTML, accounts:accountsHTML, account:()=>accountHTML(S.accId), warehouses:warehousesHTML, warehouse:()=>warehouseHTML(S.whId), stocktake:stocktakeHTML, incomes:incomesHTML, incomeform:incomeFormHTML, quote:()=>quoteHTML(S.quoteId), purchaseorder:()=>purchaseOrderHTML(S.poId) };
 function render(){
   if(hideProfit() && ['expenses','expenseform','incomes','incomeform'].includes(S.tab)){ S.tab='more'; toast('الإيرادات والمصروفات للمالك فقط'); }
   const tab = S.tab;
@@ -1970,6 +2021,10 @@ document.addEventListener('click', e=>{
     case 'addline': addPurchaseLine(); break;
     case 'removeline': S.pform.lines.splice(Number(id),1); render(); break;
     case 'savepurchase': savePurchase(); break;
+    case 'savepo': savePurchaseOrder(); break;
+    case 'purchaseorder': S.poId=id; S.tab='purchaseorder'; render(); break;
+    case 'usepo': usePurchaseOrder(id); break;
+    case 'delpo': { DB.run('DELETE FROM purchase_items WHERE purchase_id=?',[id]); DB.run("DELETE FROM purchases WHERE id=? AND kind='order'",[id]); toast('اتحذف الأمر'); S.tab='inventory'; S.invSub='orders'; render(); break; }
     case 'purchase': S.purchaseId=id; S.tab='purchase'; render(); break;
     case 'newsupplier': S.sform={}; S.tab='supplierform'; render(); break;
     case 'editsupplier': S.sform = DB.one('SELECT * FROM suppliers WHERE id=?',[id]); S.tab='supplierform'; render(); break;
