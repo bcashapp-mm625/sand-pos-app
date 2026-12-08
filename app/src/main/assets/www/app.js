@@ -2,8 +2,8 @@
    APP_VERSION must match android/app/build.gradle.kts versionName.
    Screens: sale, products, purchases, suppliers, customers, credit, invoices, reports, more.
    All data local (SQLite in IndexedDB). Features gated through Plan.on(flag). */
-const APP_VERSION='0.4.0';
-const S = { tab:'sale', cart:[], cat:'all', q:'', form:null, invoiceId:null, lastInvoice:null, payOpen:false, method:'cash', invSub:'products', pform:null, sform:null, purchaseId:null, finSub:'invoices', creditId:'', payNow:'', customerId:null, custForm:null, payCustomer:null, rep:'today' };
+const APP_VERSION='0.5.0';
+const S = { tab:'sale', cart:[], cat:'all', q:'', form:null, invoiceId:null, lastInvoice:null, payOpen:false, method:'cash', invSub:'products', pform:null, sform:null, purchaseId:null, finSub:'invoices', creditId:'', payNow:'', customerId:null, custForm:null, payCustomer:null, rep:'today', labelQty:{}, printMode:null };
 const $ = s => document.querySelector(s);
 const esc = s => String(s==null?'':s).replace(/[&<>"']/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const fmt = n => (Math.round((Number(n)||0)*100)/100).toFixed(2);
@@ -174,7 +174,7 @@ function segHTML(){
 }
 
 function inventoryHTML(){
-  const head = `<div class="screenhead"><h1>المخزون</h1>${S.invSub==='products'?`<button class="btn gold" data-act="newproduct">+ صنف جديد</button>`:''}${S.invSub==='purchases'?`<button class="btn gold" data-act="newpurchase">+ فاتورة شراء</button>`:''}${S.invSub==='suppliers'?`<button class="btn gold" data-act="newsupplier">+ مورد</button>`:''}</div>${segHTML()}`;
+  const head = `<div class="screenhead"><h1>المخزون</h1>${S.invSub==='products'?`<button class="btn gold" data-act="newproduct">+ صنف جديد</button><button class="btn" data-act="labels">ملصقات</button>`:''}${S.invSub==='purchases'?`<button class="btn gold" data-act="newpurchase">+ فاتورة شراء</button>`:''}${S.invSub==='suppliers'?`<button class="btn gold" data-act="newsupplier">+ مورد</button>`:''}</div>${segHTML()}`;
   if(S.invSub==='purchases') return `<div class="scroll">${head}${purchasesListHTML()}</div>`;
   if(S.invSub==='suppliers') return `<div class="scroll">${head}${suppliersListHTML()}</div>`;
   return productsHTML(head);
@@ -204,7 +204,10 @@ function productFormHTML(){
     <div class="screenhead"><h1>${isNew?'صنف جديد':'تعديل صنف'}</h1></div>
     <div class="card">
       <div class="field"><label>اسم الصنف</label><input id="f_name" value="${esc(f.name||'')}" placeholder="مثال: قهوة عربية 250 جم"></div>
-      <div class="field"><label>الباركود</label><input id="f_barcode" value="${esc(f.barcode||'')}" placeholder="امسحه أو اكتبه"></div>
+      <div class="field"><label>الباركود</label>
+        <div style="display:flex;gap:8px"><input id="f_barcode" value="${esc(f.barcode||'')}" placeholder="امسحه أو اكتبه" style="flex:1"><button class="btn" data-act="genbarcode">توليد</button></div>
+      </div>
+      <div id="f_bcprev" class="bctest">${f.barcode?barcodeSVG(f.barcode,{height:46}):''}</div>
       <div class="f2">
         <div class="field"><label>الفئة</label><select id="f_cat">${cats.map(c=>`<option value="${c.id}" ${f.category_id===c.id?'selected':''}>${esc(c.name)}</option>`).join('')}</select></div>
         <div class="field"><label>الوحدة</label><input id="f_unit" value="${esc(f.unit||'')}" placeholder="قطعة / كجم / لتر"></div>
@@ -437,6 +440,101 @@ function reportHTML(){
   </div>`;
 }
 
+
+/* ---------- barcodes & labels ---------- */
+function barcodeSVG(value, opts){
+  const o = Object.assign({format:'CODE128', width:1.6, height:42, displayValue:true, fontSize:12, margin:0, background:'#ffffff', lineColor:'#000000'}, opts||{});
+  try {
+    const el = document.createElement('svg');
+    JsBarcode(el, String(value), o);
+    return el.outerHTML;
+  } catch(e) { return `<div class="muted" style="font-size:11px">باركود غير صالح</div>`; }
+}
+function newBarcode(){
+  const base = String(Date.now()).slice(-11);
+  return '2' + base + String(Math.floor(Math.random()*9)+1);
+}
+
+function labelsHTML(){
+  const list = DB.all('SELECT * FROM products ORDER BY name');
+  const rows = list.map(pr=>{
+    const q = S.labelQty[pr.id]||0;
+    return `<div class="row">
+      <div class="t"><div class="n">${esc(pr.name)}</div><div class="s">${fmt(pr.price)} ${cur()} · ${esc(pr.barcode||'بدون باركود')}</div></div>
+      <div class="qtybox"><button class="qbtn" data-act="lblminus" data-id="${pr.id}">−</button><span class="qval">${q}</span><button class="qbtn" data-act="lblplus" data-id="${pr.id}">+</button></div>
+    </div>`;
+  }).join('') || `<div class="empty">لا أصناف</div>`;
+  const total = Object.values(S.labelQty).reduce((a,b)=>a+Number(b||0),0);
+  return `<div class="scroll">
+    <div class="screenhead"><h1>ملصقات الباركود</h1><button class="btn" data-act="nav" data-nav="products">رجوع</button></div>
+    <div class="muted" style="margin-bottom:8px">اختر عدد الملصقات لكل صنف، ثم عاين واطبع. مقاس الملصق ٥٠×٣٠ مم.</div>
+    <div class="card" style="padding:2px 14px">${rows}</div>
+    <div style="display:flex;gap:10px;margin-top:10px">
+      <button class="btn gold" style="flex:1;justify-content:center" data-act="labelpreview">معاينة ${total?('('+total+')'):''}</button>
+      <button class="btn" style="flex:1;justify-content:center" data-act="labelclear">تصفير</button>
+    </div>
+  </div>`;
+}
+
+function labelSheetHTML(){
+  const shop = DB.setting('shop_name','متجر سند');
+  const prods = DB.all('SELECT * FROM products ORDER BY name').filter(pr=>(S.labelQty[pr.id]||0)>0);
+  const cards = [];
+  prods.forEach(pr=>{
+    const n = Number(S.labelQty[pr.id])||0;
+    for(let i=0;i<n;i++){
+      cards.push(`<div class="lbl">
+        <div class="lbl-shop">${esc(shop)}</div>
+        <div class="lbl-name">${esc(pr.name)}</div>
+        <div class="lbl-price">${fmt(pr.price)} <span class="lbl-cur">${cur()}</span></div>
+        <div class="lbl-bar">${pr.barcode?barcodeSVG(pr.barcode,{width:1.4,height:34,fontSize:10,margin:0}):''}</div>
+      </div>`);
+    }
+  });
+  return cards.join('') || `<div class="empty">لم تختر أي صنف</div>`;
+}
+
+function showPrint(html){
+  const el = document.getElementById('printarea');
+  const native = !!(window.SandNative && window.SandNative.printHtml);
+  el.innerHTML = `<div class="printwrap">${html}</div>` + (native?'':`<div class="printbar"><button class="btn gold" data-act="closeprint">إغلاق المعاينة</button><span class="muted">معاينة فقط — دعم الطابعة الحرارية يُضاف في التحديث القادم</span></div>`);
+  el.classList.add('on');
+  document.body.classList.add('printing');
+  setTimeout(()=>{
+    if(native){ window.SandNative.printHtml(html); closePrint(); }
+    else { window.print(); }
+  }, 300);
+}
+function receiptPrintHTML(inv){
+  const items = DB.all('SELECT * FROM invoice_items WHERE invoice_id=?',[inv.id]);
+  const shop = DB.setting('shop_name','متجر سند');
+  const cust = inv.customer_id ? DB.one('SELECT name FROM customers WHERE id=?',[inv.customer_id]) : null;
+  return `<div class="rcp">
+    <div class="rcp-shop">${esc(shop)}</div>
+    <div class="rcp-sub">فاتورة رقم ${inv.number}</div>
+    <div class="rcp-line"><span>${dt(inv.created_at)}</span><span>${METHODS[inv.pay_method]||''}</span></div>
+    <div class="rcp-sep"></div>
+    ${items.map(it=>`<div class="rcp-line"><span>${esc(it.name)}</span><span>${fmt(it.total)}</span></div><div class="rcp-line rcp-q"><span>${it.qty} × ${fmt(it.price)}</span><span></span></div>`).join('')}
+    <div class="rcp-sep"></div>
+    <div class="rcp-line rcp-tot"><span>الإجمالي</span><span>${fmt(inv.total)} ${cur()}</span></div>
+    ${Number(inv.due)>0?`<div class="rcp-line"><span>الباقي</span><span>${fmt(inv.due)} ${cur()}</span></div>`:''}
+    ${cust?`<div class="rcp-line"><span>العميل</span><span>${esc(cust.name)}</span></div>`:''}
+    <div class="rcp-bar">${barcodeSVG('INV'+inv.number,{width:1.3,height:38,fontSize:10,margin:0,displayValue:false})}</div>
+    <div class="rcp-thanks">شكراً لتعاملكم معنا</div>
+  </div>`;
+}
+function printInvoice(){
+  const inv = DB.one('SELECT * FROM invoices WHERE id=?',[S.invoiceId]) || DB.one('SELECT * FROM invoices WHERE id=?',[S.lastInvoice]) || DB.one('SELECT * FROM invoices ORDER BY created_at DESC LIMIT 1');
+  if(!inv){ toast('لا توجد فاتورة للطباعة'); return; }
+  showPrint(receiptPrintHTML(inv));
+}
+
+function closePrint(){
+  const el = document.getElementById('printarea');
+  if(el){ el.innerHTML=''; el.classList.remove('on'); }
+  document.body.classList.remove('printing');
+}
+
 /* ---------- customers & credit ---------- */
 function customers(){
   return DB.all('SELECT * FROM customers ORDER BY balance DESC, name');
@@ -573,12 +671,12 @@ function moreHTML(){
       <button class="btn" style="flex:1;justify-content:center" data-act="restore">استعادة</button>
     </div>
     <div class="sec-title">الشاشات القادمة</div>
-    <div class="card"><div class="muted">الباركود والملصقات، الطباعة الحرارية، الإشعارات، الذكاء الاصطناعي، الخطط والاشتراك.</div></div>
+    <div class="card"><div class="muted">الطباعة الحرارية عبر البلوتوث، الإشعارات، الذكاء الاصطناعي، الخطط والاشتراك.</div></div>
   </div>`;
 }
 
 /* ---------- render ---------- */
-const SCREENS = { sale:saleHTML, products:inventoryHTML, inventory:inventoryHTML, productform:productFormHTML, purchaseform:purchaseFormHTML, purchase:()=>purchaseHTML(S.purchaseId), supplierform:supplierFormHTML, invoices:financeHTML, finance:financeHTML, customers:financeHTML, credit:financeHTML, customerform:customerFormHTML, customer:()=>customerHTML(S.customerId), invoice:()=>invoiceHTML(S.invoiceId), report:reportHTML, more:moreHTML, receipt:receiptHTML };
+const SCREENS = { sale:saleHTML, products:inventoryHTML, inventory:inventoryHTML, productform:productFormHTML, purchaseform:purchaseFormHTML, purchase:()=>purchaseHTML(S.purchaseId), supplierform:supplierFormHTML, invoices:financeHTML, finance:financeHTML, customers:financeHTML, credit:financeHTML, labels:labelsHTML, customerform:customerFormHTML, customer:()=>customerHTML(S.customerId), invoice:()=>invoiceHTML(S.invoiceId), report:reportHTML, more:moreHTML, receipt:receiptHTML };
 function render(){
   const tab = S.tab;
   document.querySelectorAll('.nav button').forEach(b=>b.classList.toggle('on', b.dataset.nav===tab || (tab==='receipt'&&b.dataset.nav==='sale') || (tab==='productform'&&b.dataset.nav==='products') || (tab==='invoice'&&b.dataset.nav==='invoices') || (['customers','credit','customerform','customer'].includes(tab)&&b.dataset.nav==='invoices')));
@@ -605,7 +703,8 @@ document.addEventListener('click', e=>{
     case 'hold': toast('تعليق الفواتير يأتي في الخطوة التالية'); break;
     case 'voice': toast('البيع بالصوت يأتي في الخطوة التالية'); break;
     case 'scan': toast('الماسح الضوئي يأتي في الخطوة التالية'); break;
-    case 'print': window.print(); break;
+    case 'print': printInvoice(); break;
+    case 'closeprint': closePrint(); break;
     case 'invsub': S.invSub=id; S.q=''; render(); break;
     case 'newpurchase': S.pform={ supplier_id:'', paid:true, lines:[] }; S.tab='purchaseform'; render(); break;
     case 'addline': addPurchaseLine(); break;
@@ -620,6 +719,15 @@ document.addEventListener('click', e=>{
     case 'saveproduct': saveProduct(id||''); break;
     case 'invoice': S.invoiceId=id; S.tab='invoice'; render(); break;
     case 'repperiod': S.rep=id; render(); break;
+    case 'labels': S.tab='labels'; render(); break;
+    case 'lblplus': S.labelQty[id]=(S.labelQty[id]||0)+1; render(); break;
+    case 'lblminus': S.labelQty[id]=Math.max(0,(S.labelQty[id]||0)-1); render(); break;
+    case 'labelclear': S.labelQty={}; render(); break;
+    case 'labelpreview': showPrint(labelSheetHTML()); break;
+    case 'genbarcode': {
+      const v = newBarcode(); const inp=document.getElementById('f_barcode'); if(inp) inp.value=v;
+      const prev=document.getElementById('f_bcprev'); if(prev) prev.innerHTML=barcodeSVG(v,{height:46});
+      break; }
     case 'finsub': S.finSub=id; S.tab = id==='invoices'?'finance':(id==='customers'?'customers':'credit'); render(); break;
     case 'newcustomer': S.custForm={}; S.tab='customerform'; render(); break;
     case 'editcustomer': S.custForm = DB.one('SELECT * FROM customers WHERE id=?',[id]); S.tab='customerform'; render(); break;
@@ -645,6 +753,7 @@ document.addEventListener('change', e=>{
 });
 document.addEventListener('input', e=>{
   if(e.target.id==='cr_paid'){ S.payNow = e.target.value; }
+  if(e.target.id==='f_barcode'){ const prev=document.getElementById('f_bcprev'); if(prev) prev.innerHTML = e.target.value ? barcodeSVG(e.target.value,{height:46}) : ''; }
   if(e.target.id==='q'){ S.q = e.target.value; const g=$('#grid'); if(g) g.innerHTML = gridHTML(); }
   if(e.target.id==='pq'){ S.q = e.target.value; render(); const el=document.getElementById('pq'); if(el){ el.focus(); el.setSelectionRange(el.value.length, el.value.length);} }
 });
