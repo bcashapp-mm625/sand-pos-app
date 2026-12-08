@@ -1,1 +1,1 @@
-{"version":"0.27.0","versionCode":29,"url":"https://github.com/bcashapp-mm625/sand-pos-app/releases/download/v0.27.0/SAND-POS-0.27.0.apk","notes":"تحديث سند POS 0.27.0"}
+{"version": "0.28.0", "versionCode": 30, "url": "https://github.com/bcashapp-mm625/sand-pos-app/releases/download/v0.28.0/SAND-POS-0.28.0.apk", "notes": "قراءة الباركود بالكاميرا: تفتح الكاميرا وتقرا الباركود لوحدها، الصنف بيروح للفاتورة على طول، ولو الباركود مش مسجل بيفتح صنف جديد بالباركود متعبّي"}

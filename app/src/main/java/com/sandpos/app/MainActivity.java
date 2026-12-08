@@ -143,6 +143,16 @@ public class MainActivity extends Activity {
                 return true;
             }
         });
+        web.setWebChromeClient(new android.webkit.WebChromeClient() {
+            @Override public void onPermissionRequest(final android.webkit.PermissionRequest request) {
+                try {
+                    runOnUiThread(() -> {
+                        try { request.grant(request.getResources()); }
+                        catch (Throwable t) { appendLog(JS_LOG, "grant: " + t); }
+                    });
+                } catch (Throwable t) { appendLog(JS_LOG, "onPermissionRequest: " + t); }
+            }
+        });
         web.addJavascriptInterface(new Bridge(), "SandNative");
         root.addView(web, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         stage = "تحميل الصفحة";
@@ -425,6 +435,18 @@ public class MainActivity extends Activity {
         }
 
         /** Asked for from the printer screen, never at launch. */
+        @JavascriptInterface public void askCamera() {
+            try {
+                runOnUiThread(() -> {
+                    try {
+                        if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+                            requestPermissions(new String[]{Manifest.permission.CAMERA}, 9);
+                        }
+                    } catch (Throwable t) { appendLog(JS_LOG, "askCamera: " + t); }
+                });
+            } catch (Throwable t) { appendLog(JS_LOG, "askCamera(outer): " + t); }
+        }
+
         @JavascriptInterface public void askBluetooth() {
             try {
                 runOnUiThread(() -> {

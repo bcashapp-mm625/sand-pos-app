@@ -223,3 +223,7 @@ input[type=number]::-webkit-outer-spin-button,input[type=number]::-webkit-inner-
 .pinbtn{height:64px;border-radius:18px;border:1px solid var(--line);background:var(--card);font-size:22px;font-weight:700;color:var(--ink);cursor:pointer}
 .pinbtn:active{background:var(--line)}
 .pinbtn.ghost{font-size:14px;font-weight:600;color:var(--muted)}
+
+.scanwrap{position:fixed;inset:0;z-index:75;background:#000;display:flex;align-items:center;justify-content:center}
+.scanfrm{position:absolute;top:50%;left:8%;right:8%;height:26%;transform:translateY(-50%);border:2px solid rgba(255,255,255,.85);border-radius:14px;box-shadow:0 0 0 2000px rgba(0,0,0,.35)}
+.scanhint{position:absolute;top:22px;left:0;right:0;margin:auto;width:max-content;max-width:88%;text-align:center;color:#fff;font-size:12.5px;background:rgba(0,0,0,.45);padding:8px 14px;border-radius:12px}

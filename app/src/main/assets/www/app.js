@@ -10,7 +10,7 @@ window.addEventListener('unhandledrejection', e => {
   try { const r = e.reason; if(window.SandNative && window.SandNative.jsError) window.SandNative.jsError('promise: ' + ((r && (r.stack||r.message)) || r)); } catch(x){}
 });
 
-const APP_VERSION='0.27.0';
+const APP_VERSION='0.28.0';
 
 /* Any JavaScript failure is shown on screen instead of leaving a blank page. */
 function sandFatal(msg){
@@ -22,7 +22,7 @@ function sandFatal(msg){
 }
 window.addEventListener('error', e => sandFatal((e.message||'') + ' — ' + String(e.filename||'').split('/').pop() + ':' + (e.lineno||'')));
 window.addEventListener('unhandledrejection', e => sandFatal(String((e.reason && e.reason.message) || e.reason || '')));
-const S = { tab:'sale', cart:[], cat:'all', q:'', form:null, invoiceId:null, lastInvoice:null, payOpen:false, method:'cash', invSub:'products', pform:null, sform:null, purchaseId:null, finSub:'invoices', creditId:'', payNow:'', customerId:null, custForm:null, payCustomer:null, rep:'today', labelQty:{}, printMode:null, disc:0, edit:null, ret:null, expForm:null, editInv:null, owner:false, pin:null, acc:null, accId:null, wh:null, whId:null, incForm:null, quoteId:null, poId:null, tax:false };
+const S = { tab:'sale', cart:[], cat:'all', q:'', form:null, invoiceId:null, lastInvoice:null, payOpen:false, method:'cash', invSub:'products', pform:null, sform:null, purchaseId:null, finSub:'invoices', creditId:'', payNow:'', customerId:null, custForm:null, payCustomer:null, rep:'today', labelQty:{}, printMode:null, disc:0, edit:null, ret:null, expForm:null, editInv:null, owner:false, pin:null, acc:null, accId:null, wh:null, whId:null, incForm:null, quoteId:null, poId:null, tax:false, scan:false, scanStream:null };
 const $ = s => document.querySelector(s);
 const esc = s => String(s==null?'':s).replace(/[&<>"']/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const fmt = n => (Math.round((Number(n)||0)*100)/100).toFixed(2);
@@ -517,9 +517,10 @@ function saveAccTransfer(){
 
 function renderSheet(){
   const el = $('#sheet');
-  if(S.edit || S.payOpen || S.pin || S.acc || S.wh || S.tax){ const t=document.querySelector('.toast'); if(t){ clearTimeout(t._h); t.classList.remove('on'); } }
+  if(S.edit || S.payOpen || S.pin || S.acc || S.wh || S.tax || S.scan){ const t=document.querySelector('.toast'); if(t){ clearTimeout(t._h); t.classList.remove('on'); } }
   if(S.pin){ el.hidden=false; el.innerHTML=pinScreenHTML(); return; }
   if(S.acc){ el.hidden=false; el.innerHTML=accSheetHTML(); return; }
+  if(S.scan){ el.hidden=false; el.innerHTML=scanSheetHTML(); setTimeout(startScan, 0); return; }
   if(S.wh){ el.hidden=false; el.innerHTML=whSheetHTML(); return; }
   if(S.tax){ el.hidden=false; el.innerHTML=`<div class="sheet"><h3>الضريبة</h3>
     <div class="field"><label>النسبة %</label><input id="tx_rate" type="number" inputmode="decimal" value="${taxRate()}"></div>
@@ -1046,6 +1047,130 @@ function invoiceEditHTML(){
     <div class="card"><div class="row"><div class="t"><div class="n">الإجمالي الجديد</div><div class="s" id="editPaid">المدفوع ${fmt(Math.min(Number(inv.paid||0), editNewTotal()))} ${cur()}</div></div><div class="v" id="editTotal" style="font-size:16px">${money(editNewTotal())}</div></div></div>
     <button class="paybtn" data-act="saveinvoiceedit" style="margin-top:10px">حفظ التعديل</button>
   </div>`;
+}
+
+/* ---------- barcode scan (EAN-13 read from the camera, decoded here) ---------- */
+const EAN_L = ['0001101','0011001','0010011','0111101','0100011','0110001','0101111','0111011','0110111','0001011'];
+const EAN_G = ['0100111','0110011','0011011','0100001','0011101','0111001','0000101','0010001','0001001','0010111'];
+const EAN_R = ['1110010','1100110','1101100','1000010','1011100','1001110','1010000','1000100','1001000','1110100'];
+const EAN_PARITY = ['LLLLLL','LLGLGG','LLGGLG','LLGGGL','LGLLGG','LGGLLG','LGGGLL','LGLGLG','LGLGGL','LGGLGL'];
+function eanChecksumOk(d){
+  if(!d || d.length !== 13) return false;
+  let sum = 0;
+  for(let i=0;i<12;i++) sum += Number(d[i]) * (i%2===0?1:3);
+  return ((10 - (sum%10))%10) === Number(d[12]);
+}
+function eanFromRow(px, width){
+  const lum = new Array(width);
+  let min = 255, max = 0;
+  for(let x=0;x<width;x++){
+    const i = x*4; const v = (px[i]*299 + px[i+1]*587 + px[i+2]*114)/1000;
+    lum[x] = v; if(v<min) min=v; if(v>max) max=v;
+  }
+  if(max - min < 45) return null;
+  const th = (min + max) / 2;
+  let first = -1, last = -1;
+  for(let x=0;x<width;x++){ if(lum[x] < th){ if(first<0) first = x; last = x; } }
+  if(first < 0) return null;
+  const span = last - first + 1;
+  const modules = 95;
+  const mw = span / modules;
+  if(span < 90 || mw < 1.3) return null;   /* too small on screen to trust */
+  let bits = '';
+  for(let m=0;m<modules;m++){
+    const x = Math.round(first + (m + 0.5) * mw);
+    bits += (lum[Math.min(width-1, x)] < th) ? '1' : '0';
+  }
+  if(bits.slice(0,3) !== '101' || bits.slice(45,50) !== '01010' || bits.slice(92,95) !== '101') return null;
+  let digits = '', parity = '';
+  for(let g=0; g<6; g++){
+    const chunk = bits.substr(3 + g*7, 7);
+    let li = EAN_L.indexOf(chunk), gi = EAN_G.indexOf(chunk);
+    if(li >= 0){ digits += String(li); parity += 'L'; }
+    else if(gi >= 0){ digits += String(gi); parity += 'G'; }
+    else return null;
+  }
+  const firstDigit = EAN_PARITY.indexOf(parity);
+  if(firstDigit < 0) return null;
+  for(let g=0; g<6; g++){
+    const chunk = bits.substr(50 + g*7, 7);
+    const ri = EAN_R.indexOf(chunk);
+    if(ri < 0) return null;
+    digits += String(ri);
+  }
+  return String(firstDigit) + digits;
+}
+function decodeEAN13FromCanvas(cv){
+  try {
+    const ctx = cv.getContext('2d');
+    const h = cv.height, w = cv.width;
+    const rows = [0.3,0.35,0.4,0.45,0.5,0.55,0.6,0.65,0.7].map(f=>Math.floor(h*f));
+    const seen = {};
+    for(const y of rows){
+      const data = ctx.getImageData(0, y, w, 1).data;
+      const code = eanFromRow(data, w);
+      if(!code) continue;
+      if(eanChecksumOk(code)) return code;            /* a proper EAN-13 wins immediately */
+      seen[code] = (seen[code] || 0) + 1;             /* shops print labels that skip the check digit */
+    }
+    for(const code in seen) if(seen[code] >= 2) return code;
+  } catch(e){ jsError('decode: '+e.message); }
+  return null;
+}
+function scanSheetHTML(){
+  return `<div class="scanwrap">
+    <video id="scanVideo" playsinline muted autoplay style="width:100%;height:100%;object-fit:cover"></video>
+    <div class="scanfrm"></div>
+    <div class="scanhint" id="scanHint">وجّه الكاميرا على الباركود — بيقرا لوحده</div>
+    <button class="btn" style="position:absolute;bottom:26px;left:0;right:0;margin:auto;width:max-content;background:var(--card)" data-act="closesheet">إلغاء</button>
+  </div>`;
+}
+async function startScan(){
+  try {
+    if(window.SandNative && window.SandNative.askCamera){ window.SandNative.askCamera(); await new Promise(r=>setTimeout(r,350)); }
+    const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' } }, audio: false });
+    S.scanStream = stream;
+    const v = document.getElementById('scanVideo');
+    if(!v){ stream.getTracks().forEach(t=>t.stop()); return; }
+    v.srcObject = stream;
+    try { await v.play(); } catch(e){ }
+    scanLoop(v);
+  } catch(e){
+    jsError('scan open: ' + (e && e.message));
+    const el = document.getElementById('scanHint');
+    if(el) el.textContent = 'مش قادر أفتح الكاميرا — اقفل واكتب الباركود في البحث';
+  }
+}
+function stopScan(){
+  try { if(S.scanStream){ S.scanStream.getTracks().forEach(t=>t.stop()); S.scanStream = null; } } catch(e){ }
+  S.scan = false;
+}
+function scanLoop(v){
+  const cv = document.createElement('canvas');
+  const tick = () => {
+    if(!S.scan){ return; }
+    try {
+      if(v.videoWidth && v.videoHeight){
+        cv.width = v.videoWidth; cv.height = v.videoHeight;
+        cv.getContext('2d').drawImage(v, 0, 0, cv.width, cv.height);
+        const code = decodeEAN13FromCanvas(cv);
+        if(code){ onScanned(code); return; }
+      }
+    } catch(e){ jsError('scan tick: ' + e.message); }
+    setTimeout(tick, 200);
+  };
+  tick();
+}
+document.addEventListener('visibilitychange', function(){
+  if(document.hidden && S.scan){ stopScan(); try{ renderSheet(); }catch(e){ } }
+});
+function onScanned(code){
+  stopScan();
+  renderSheet();
+  const p = DB.one('SELECT * FROM products WHERE barcode=?',[code]);
+  if(p){ addToCart(p.id); toast('اتضاف: ' + p.name); return; }
+  toast('باركود ' + code + ' مش مسجل');
+  S.form = { barcode: code }; S.tab = 'productform'; render();
 }
 
 function invoiceShareText(inv, items){
@@ -1969,7 +2094,7 @@ document.addEventListener('click', e=>{
     case 'pay': openPay(); break;
     case 'method': S.method=id; renderSheet(); break;
     case 'confirmpay': doPay(); break;
-    case 'closesheet': S.payOpen=false; S.edit=null; S.acc=null; S.wh=null; S.tax=false; renderSheet(); break;
+    case 'closesheet': S.payOpen=false; S.edit=null; S.acc=null; S.wh=null; S.tax=false; stopScan(); renderSheet(); break;
     case 'taxset': S.tax=true; renderSheet(); break;
     case 'savetax': { const v=Number(($('#tx_rate')||{}).value)||0; DB.setSetting('tax_rate', Math.max(0,Math.min(100,v))); S.tax=false; renderSheet(); toast('تم حفظ نسبة الضريبة'); render(); break; }
     case 'account': S.accId=id; S.tab='account'; render(); break;
@@ -2044,7 +2169,7 @@ document.addEventListener('click', e=>{
     case 'newsale': S.tab='sale'; S.q=''; render(); break;
     case 'hold': toast('تعليق الفواتير يأتي في الخطوة التالية'); break;
     case 'voice': toast('البيع بالصوت يأتي في الخطوة التالية'); break;
-    case 'scan': toast('الماسح الضوئي يأتي في الخطوة التالية'); break;
+    case 'scan': S.scan=true; renderSheet(); break;
     case 'print': printInvoice(); break;
     case 'closeprint': closePrint(); break;
     case 'invsub': S.invSub=id; S.q=''; render(); break;
