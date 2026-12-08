@@ -1,1 +1,1 @@
-{"version":"0.18.0","versionCode":20,"url":"https://github.com/bcashapp-mm625/sand-pos-app/releases/download/v0.18.0/SAND-POS-0.18.0.apk","notes":"تحديث سند POS 0.18.0"}
+{"version": "0.19.0", "versionCode": 21, "url": "https://github.com/bcashapp-mm625/sand-pos-app/releases/download/v0.19.0/SAND-POS-0.19.0.apk", "notes": "تعديل فاتورة محفوظة وإلغاؤها: المخزون وحساب العميل يتعدلوا بالفرق، والملغاة تخرج من التقارير"}
