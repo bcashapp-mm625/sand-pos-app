@@ -2,7 +2,7 @@
    APP_VERSION must match android/app/build.gradle.kts versionName.
    Screens: sale, products, purchases, suppliers, customers, credit, invoices, reports, more.
    All data local (SQLite in IndexedDB). Features gated through Plan.on(flag). */
-const APP_VERSION='0.6.0';
+const APP_VERSION='0.7.0';
 const S = { tab:'sale', cart:[], cat:'all', q:'', form:null, invoiceId:null, lastInvoice:null, payOpen:false, method:'cash', invSub:'products', pform:null, sform:null, purchaseId:null, finSub:'invoices', creditId:'', payNow:'', customerId:null, custForm:null, payCustomer:null, rep:'today', labelQty:{}, printMode:null };
 const $ = s => document.querySelector(s);
 const esc = s => String(s==null?'':s).replace(/[&<>"']/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -713,6 +713,7 @@ function moreHTML(){
       <div class="row"><div class="t"><div class="n">سند — المخزون ونقطة البيع</div><div class="s">نسخة ${(window.SandNative&&window.SandNative.version)?window.SandNative.version():APP_VERSION}</div></div><button class="btn" data-act="checkupdate">تحديث</button></div>
       <div class="row"><div class="t"><div class="n">الخطة</div><div class="s">${esc(plan.name)} — كل الميزات مفتوحة</div></div><div class="v" style="color:var(--green)">مجاناً</div></div>
       <div class="row"><div class="t"><div class="n">البيانات</div><div class="s">محفوظة على الجهاز، تعمل بدون إنترنت</div></div></div>
+      <div class="row" data-act="nav" data-nav="report"><div class="t"><div class="n">تنبيهات المخزون</div><div class="s">${lowStockCount()?lowStockCount()+' صنف تحت حد التنبيه':'كل الأصناف فوق حد التنبيه'}</div></div><div class="v" style="color:${lowStockCount()?'var(--red)':'var(--green)'}">${lowStockCount()?'تنبيه':'سليم'}</div></div>
       <div class="row" data-act="printers"><div class="t"><div class="n">الطابعة الحرارية</div><div class="s">${esc(DB.setting('printer_address','') ? (DB.setting('printer_name','')||'طابعة مختارة') : 'لم يتم اختيار طابعة')}</div></div><div class="v">تغيير</div></div>
     </div>
     <div class="sec-title">نسخة احتياطية</div>
@@ -721,7 +722,7 @@ function moreHTML(){
       <button class="btn" style="flex:1;justify-content:center" data-act="restore">استعادة</button>
     </div>
     <div class="sec-title">الشاشات القادمة</div>
-    <div class="card"><div class="muted">الطباعة الحرارية عبر البلوتوث، الإشعارات، الذكاء الاصطناعي، الخطط والاشتراك.</div></div>
+    <div class="card"><div class="muted">الذكاء الاصطناعي، تطبيق الأدمن، الخطط والاشتراك.</div></div>
   </div>`;
 }
 
@@ -838,6 +839,24 @@ function pickRestore(){
 }
 
 
+/* ---------- low stock alerts ---------- */
+function lowStockCount(){
+  const r = DB.one('SELECT COUNT(*) c FROM products WHERE stock <= min_stock');
+  return r ? Number(r.c) : 0;
+}
+function maybeNotifyLowStock(){
+  const n = lowStockCount();
+  if(!n) return;
+  const today = new Date().toISOString().slice(0,10);
+  if(DB.setting('last_stock_alert','') === today) return;
+  DB.setSetting('last_stock_alert', today);
+  const names = DB.all('SELECT name, stock FROM products WHERE stock <= min_stock ORDER BY stock LIMIT 4').map(p2=>p2.name).join('، ');
+  const title = n===1 ? 'صنف واحد يحتاج طلب' : n+' أصناف تحتاج طلب';
+  const body = names + (n>4 ? ' وغيرها' : '');
+  if(window.SandNative && window.SandNative.notify){ window.SandNative.notify(title, body); }
+  else toast(title);
+}
+
 /* ---------- update banner (filled by the Android shell) ---------- */
 window.SAND_UPDATE = function(info){
   if(!info || !info.url) return;
@@ -858,6 +877,7 @@ function renderBanner(){
   $('#storeName').textContent = DB.setting('store_name','المخزن الرئيسي');
   const hash = (location.hash||'').replace('#','');
   if(SCREENS[hash]) S.tab = hash;
+  setTimeout(()=>{ try{ maybeNotifyLowStock(); }catch(e){} }, 1200);
   const demo = new URLSearchParams(location.search).get('demo');
   render();
   if(demo==='pay' || demo==='receipt' || demo==='cart'){

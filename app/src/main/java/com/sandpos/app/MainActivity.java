@@ -128,6 +128,10 @@ public class MainActivity extends Activity {
         @JavascriptInterface public String version() { return BuildConfig.VERSION_NAME; }
         @JavascriptInterface public int versionCode() { return BuildConfig.VERSION_CODE; }
         @JavascriptInterface public void checkNow() { MainActivity.this.checkNow(false); }
+        @JavascriptInterface public void notify(final String title, final String body) {
+            runOnUiThread(() -> Notifications.alert(MainActivity.this, title == null ? "سند" : title, body == null ? "" : body, 1));
+        }
+
         @JavascriptInterface public String printers() { return Printer.list(MainActivity.this); }
 
         @JavascriptInterface public void printText(final String address, final String text, final String callback) {

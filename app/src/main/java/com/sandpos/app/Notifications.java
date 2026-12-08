@@ -43,4 +43,33 @@ public class Notifications {
         NotificationManager nm = (NotificationManager) c.getSystemService(Context.NOTIFICATION_SERVICE);
         nm.notify(1001, b.build());
     }
+
+    public static final String ALERTS = "alerts";
+
+    public static void ensureAlertsChannel(Context c) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            NotificationManager nm = c.getSystemService(NotificationManager.class);
+            NotificationChannel ch = new NotificationChannel(ALERTS, "تنبيهات المتجر", NotificationManager.IMPORTANCE_DEFAULT);
+            ch.setDescription("تنبيهات نقص المخزون وملخص اليوم");
+            nm.createNotificationChannel(ch);
+        }
+    }
+
+    public static void alert(Context c, String title, String body, int id) {
+        ensureAlertsChannel(c);
+        Intent open = new Intent(c, MainActivity.class);
+        open.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        int flags = PendingIntent.FLAG_UPDATE_CURRENT | (Build.VERSION.SDK_INT >= 23 ? PendingIntent.FLAG_IMMUTABLE : 0);
+        PendingIntent pi = PendingIntent.getActivity(c, 2000 + id, open, flags);
+        Notification.Builder b = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+                ? new Notification.Builder(c, ALERTS) : new Notification.Builder(c);
+        b.setSmallIcon(android.R.drawable.stat_notify_error)
+         .setContentTitle(title)
+         .setContentText(body)
+         .setStyle(new Notification.BigTextStyle().bigText(body))
+         .setAutoCancel(true)
+         .setContentIntent(pi);
+        NotificationManager nm = (NotificationManager) c.getSystemService(Context.NOTIFICATION_SERVICE);
+        nm.notify(2000 + id, b.build());
+    }
 }
