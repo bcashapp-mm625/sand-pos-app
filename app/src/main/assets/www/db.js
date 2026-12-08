@@ -26,20 +26,27 @@ const DB = (function(){
   function setSetting(key, value){ run('INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value', [key, String(value)]); }
 
   const SCHEMA = `
-  CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT);
-  CREATE TABLE changelog(id TEXT PRIMARY KEY, entity TEXT, entity_id TEXT, op TEXT, at TEXT, device TEXT, payload TEXT);
-  CREATE TABLE categories(id TEXT PRIMARY KEY, name TEXT, sort INTEGER DEFAULT 0);
-  CREATE TABLE products(id TEXT PRIMARY KEY, name TEXT, barcode TEXT, category_id TEXT, unit TEXT,
+  CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT);
+  CREATE TABLE IF NOT EXISTS changelog(id TEXT PRIMARY KEY, entity TEXT, entity_id TEXT, op TEXT, at TEXT, device TEXT, payload TEXT);
+  CREATE TABLE IF NOT EXISTS categories(id TEXT PRIMARY KEY, name TEXT, sort INTEGER DEFAULT 0);
+  CREATE TABLE IF NOT EXISTS products(id TEXT PRIMARY KEY, name TEXT, barcode TEXT, category_id TEXT, unit TEXT,
     price REAL DEFAULT 0, cost REAL DEFAULT 0, stock REAL DEFAULT 0, min_stock REAL DEFAULT 0,
     created_at TEXT, updated_at TEXT);
-  CREATE TABLE customers(id TEXT PRIMARY KEY, name TEXT, phone TEXT, balance REAL DEFAULT 0);
-  CREATE TABLE invoices(id TEXT PRIMARY KEY, number INTEGER, kind TEXT DEFAULT 'sale', customer_id TEXT,
+  CREATE TABLE IF NOT EXISTS customers(id TEXT PRIMARY KEY, name TEXT, phone TEXT, balance REAL DEFAULT 0);
+  CREATE TABLE IF NOT EXISTS invoices(id TEXT PRIMARY KEY, number INTEGER, kind TEXT DEFAULT 'sale', customer_id TEXT,
     total REAL DEFAULT 0, paid REAL DEFAULT 0, pay_method TEXT, status TEXT DEFAULT 'paid',
     note TEXT, created_at TEXT, device TEXT);
-  CREATE TABLE invoice_items(id TEXT PRIMARY KEY, invoice_id TEXT, product_id TEXT, name TEXT,
+  CREATE TABLE IF NOT EXISTS invoice_items(id TEXT PRIMARY KEY, invoice_id TEXT, product_id TEXT, name TEXT,
     qty REAL, price REAL, cost REAL, total REAL);
-  CREATE INDEX ix_items_inv ON invoice_items(invoice_id);
-  CREATE INDEX ix_inv_created ON invoices(created_at);
+  CREATE TABLE IF NOT EXISTS suppliers(id TEXT PRIMARY KEY, name TEXT, phone TEXT, note TEXT, balance REAL DEFAULT 0, created_at TEXT);
+  CREATE TABLE IF NOT EXISTS purchases(id TEXT PRIMARY KEY, number INTEGER, supplier_id TEXT, total REAL DEFAULT 0,
+    paid REAL DEFAULT 0, status TEXT DEFAULT 'paid', note TEXT, created_at TEXT, device TEXT);
+  CREATE TABLE IF NOT EXISTS purchase_items(id TEXT PRIMARY KEY, purchase_id TEXT, product_id TEXT, name TEXT,
+    qty REAL, cost REAL, total REAL);
+  CREATE INDEX IF NOT EXISTS ix_items_inv ON invoice_items(invoice_id);
+  CREATE INDEX IF NOT EXISTS ix_inv_created ON invoices(created_at);
+  CREATE INDEX IF NOT EXISTS ix_pitems ON purchase_items(purchase_id);
+  CREATE INDEX IF NOT EXISTS ix_pur_created ON purchases(created_at);
   `;
 
   function seed(){
@@ -65,6 +72,10 @@ const DB = (function(){
     setSetting('invoice_seq','1');
     setSetting('device_id', uuid());
     setSetting('currency','ج.م');
+    const sup1 = uuid(), sup2 = uuid();
+    run('INSERT INTO suppliers(id,name,phone,note,balance,created_at) VALUES(?,?,?,?,?,?)',[sup1,'مورد الجملة - العتبة','01000000001','مواد غذائية',0,now()]);
+    run('INSERT INTO suppliers(id,name,phone,note,balance,created_at) VALUES(?,?,?,?,?,?)',[sup2,'شركة المشروبات','01000000002','مشروبات وعصائر',0,now()]);
+    setSetting('purchase_seq','1');
   }
 
   async function init(){
@@ -72,7 +83,10 @@ const DB = (function(){
     const SQL = await initSqlJs({ locateFile: f => 'vendor/' + f });
     const bytes = await loadBytes();
     db = bytes ? new SQL.Database(new Uint8Array(bytes)) : new SQL.Database();
-    if(!bytes){ db.exec(SCHEMA); seed(); await saveBytes(db.export()); }
+    db.exec(SCHEMA);
+    const seeded = one('SELECT COUNT(*) c FROM products');
+    if(!bytes || !seeded || !seeded.c){ seed(); }
+    await saveBytes(db.export());
     ready = true;
     return true;
   }

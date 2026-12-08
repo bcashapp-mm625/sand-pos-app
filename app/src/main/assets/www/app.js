@@ -1,14 +1,16 @@
 /* SAND POS — first working version.
+   APP_VERSION must match android/app/build.gradle.kts versionName. */
+const APP_VERSION='0.2.0';
    Screens: sale, products (+form), invoices (+detail), one report, more.
    All data local (SQLite in IndexedDB). Features gated through Plan.on(flag). */
 
-const S = { tab:'sale', cart:[], cat:'all', q:'', form:null, invoiceId:null, lastInvoice:null, payOpen:false, method:'cash' };
+const S = { tab:'sale', cart:[], cat:'all', q:'', form:null, invoiceId:null, lastInvoice:null, payOpen:false, method:'cash', invSub:'products', pform:null, sform:null, purchaseId:null };
 const $ = s => document.querySelector(s);
 const esc = s => String(s==null?'':s).replace(/[&<>"']/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const fmt = n => (Math.round((Number(n)||0)*100)/100).toFixed(2);
 const money = n => `<span class="amt">${fmt(n)}</span><span class="cur">ج.م</span>`;
 const cur = () => DB.setting('currency','ج.م');
-const dt = iso => { const d=new Date(iso); const p=n=>String(n).padStart(2,'0'); return `${p(d.getDate())}/${p(d.getMonth()+1)} ${p(d.getHours())}:${p(d.getMinutes())}`; };
+const dt = iso => { const d=new Date(iso); const p=n=>String(n).padStart(2,'0'); return `<span dir="ltr" style="unicode-bidi:isolate">${p(d.getDate())}/${p(d.getMonth()+1)} ${p(d.getHours())}:${p(d.getMinutes())}</span>`; };
 const METHODS = { cash:'نقدي', card:'بطاقة', wallet:'محفظة', bank:'بنك' };
 const ICON_BOX = `<svg viewBox="0 0 24 24" width="30" height="30" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7.5 12 3l9 4.5v9L12 21 3 16.5v-9Z"/><path d="M3 7.5 12 12l9-4.5M12 12v9"/></svg>`;
 const ICON_SEARCH = `<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>`;
@@ -149,7 +151,19 @@ function receiptHTML(){
 }
 
 /* ---------- products ---------- */
-function productsHTML(){
+function segHTML(){
+  const items = [['products','الأصناف'],['purchases','المشتريات'],['suppliers','الموردون']];
+  return `<div class="seg">${items.map(([k,v])=>`<button class="seg-b ${S.invSub===k?'on':''}" data-act="invsub" data-id="${k}">${v}</button>`).join('')}</div>`;
+}
+
+function inventoryHTML(){
+  const head = `<div class="screenhead"><h1>المخزون</h1>${S.invSub==='products'?`<button class="btn gold" data-act="newproduct">+ صنف جديد</button>`:''}${S.invSub==='purchases'?`<button class="btn gold" data-act="newpurchase">+ فاتورة شراء</button>`:''}${S.invSub==='suppliers'?`<button class="btn gold" data-act="newsupplier">+ مورد</button>`:''}</div>${segHTML()}`;
+  if(S.invSub==='purchases') return `<div class="scroll">${head}${purchasesListHTML()}</div>`;
+  if(S.invSub==='suppliers') return `<div class="scroll">${head}${suppliersListHTML()}</div>`;
+  return productsHTML(head);
+}
+
+function productsHTML(head){
   const q = S.q.trim();
   let list = products();
   if(q) list = list.filter(p=>(p.name||'').includes(q)||(p.barcode||'').includes(q));
@@ -158,7 +172,7 @@ function productsHTML(){
       <div class="v">${money(p.price)}</div>
     </div>`).join('') || `<div class="empty">لا يوجد صنف</div>`;
   return `<div class="scroll">
-    <div class="screenhead"><h1>المخزون</h1><button class="btn gold" data-act="newproduct">+ صنف جديد</button></div>
+    ${head || `<div class="screenhead"><h1>المخزون</h1><button class="btn gold" data-act="newproduct">+ صنف جديد</button></div>`}
     <div class="searchrow"><div class="searchbox">${ICON_SEARCH}<input id="pq" placeholder="ابحث عن صنف" value="${esc(S.q)}"></div></div>
     <div class="card" style="padding:2px 14px">${rows}</div>
     <div class="muted" style="margin-top:10px">${list.length} صنف · كل التعديلات تُحفظ على الجهاز</div>
@@ -238,6 +252,124 @@ function invoiceHTML(id){
   </div>`;
 }
 
+
+/* ---------- purchases & suppliers ---------- */
+function suppliersListHTML(){
+  const list = DB.all('SELECT * FROM suppliers ORDER BY name');
+  const rows = list.map(sp=>`<div class="row" data-act="editsupplier" data-id="${sp.id}">
+      <div class="t"><div class="n">${esc(sp.name)}</div><div class="s">${esc(sp.phone||'')}${sp.note?' · '+esc(sp.note):''}</div></div>
+      <div class="v" style="color:${Number(sp.balance)>0?'var(--red)':'var(--muted)'}">${Number(sp.balance)>0?money(sp.balance):'لا مستحقات'}</div>
+    </div>`).join('') || `<div class="empty">لا يوجد موردون</div>`;
+  return `<div class="card" style="padding:2px 14px;margin-top:10px">${rows}</div>
+  <div class="muted" style="margin-top:10px">${list.length} مورد · الرصيد الأحمر يعني مبلغ مستحق للمورد</div>`;
+}
+
+function purchasesListHTML(){
+  const list = DB.all(`SELECT p.*, s.name AS supplier FROM purchases p LEFT JOIN suppliers s ON s.id=p.supplier_id ORDER BY p.created_at DESC LIMIT 50`);
+  const rows = list.map(p=>`<div class="row" data-act="purchase" data-id="${p.id}">
+      <div class="t"><div class="n">شراء #${p.number}</div><div class="s">${esc(p.supplier||'بدون مورد')} · ${dt(p.created_at)} · ${p.status==='paid'?'مدفوعة':'آجلة'}</div></div>
+      <div class="v">${money(p.total)}</div>
+    </div>`).join('') || `<div class="empty">لا توجد فواتير شراء</div>`;
+  return `<div class="card" style="padding:2px 14px;margin-top:10px">${rows}</div>`;
+}
+
+function purchaseFormHTML(){
+  const f = S.pform || (S.pform = { supplier_id:'', paid:true, lines:[] });
+  const sups = DB.all('SELECT * FROM suppliers ORDER BY name');
+  const prods = DB.all('SELECT * FROM products ORDER BY name');
+  const total = f.lines.reduce((a,l)=>a+l.qty*l.cost,0);
+  const lines = f.lines.map((l,i)=>`<div class="row"><div class="t"><div class="n">${esc(l.name)}</div><div class="s">${l.qty} × ${fmt(l.cost)}</div></div><div class="v">${fmt(l.qty*l.cost)}</div><button class="btn" style="height:30px;padding:0 10px" data-act="removeline" data-id="${i}">حذف</button></div>`).join('') || `<div class="empty">لم تُضف أصناف بعد</div>`;
+  return `<div class="scroll">
+    <div class="screenhead"><button class="btn" data-act="nav" data-nav="inventory">رجوع</button><h1>فاتورة شراء</h1></div>
+    <div class="card">
+      <div class="field"><label>المورد</label><select id="pf_supplier"><option value="">بدون مورد</option>${sups.map(sp=>`<option value="${sp.id}" ${f.supplier_id===sp.id?'selected':''}>${esc(sp.name)}</option>`).join('')}</select></div>
+      <div class="sec-title">أصناف الفاتورة</div>
+      <div class="field"><label>الصنف</label><select id="pf_product">${prods.map(p=>`<option value="${p.id}">${esc(p.name)}</option>`).join('')}</select></div>
+      <div class="f2">
+        <div class="field"><label>الكمية</label><input id="pf_qty" type="number" inputmode="decimal" value="1"></div>
+        <div class="field"><label>سعر التكلفة</label><input id="pf_cost" type="number" inputmode="decimal" value="${prods[0]?prods[0].cost:''}"></div>
+      </div>
+      <button class="btn gold" style="width:100%;justify-content:center" data-act="addline">إضافة صنف</button>
+    </div>
+    <div class="card" style="padding:2px 14px;margin-top:10px">${lines}</div>
+    <div class="card" style="margin-top:10px">
+      <div class="row"><div class="t"><div class="n">الإجمالي</div></div><div class="v" style="font-size:17px">${money(total)}</div></div>
+      <div class="row"><div class="t"><div class="n">مدفوعة بالكامل</div><div class="s">إن لم تكن مدفوعة، يُضاف المبلغ على رصيد المورد</div></div><input type="checkbox" id="pf_paid" ${f.paid?'checked':''} style="width:22px;height:22px"></div>
+    </div>
+    <button class="paybtn" style="margin-top:10px" data-act="savepurchase">حفظ فاتورة الشراء</button>
+  </div>`;
+}
+
+function addPurchaseLine(){
+  const pid = document.getElementById('pf_product').value;
+  const p = DB.one('SELECT * FROM products WHERE id=?',[pid]); if(!p) return;
+  const qty = Number(document.getElementById('pf_qty').value||0);
+  const cost = Number(document.getElementById('pf_cost').value||0);
+  if(qty<=0){ toast('اكتب كمية صحيحة'); return; }
+  const f = S.pform || (S.pform = { supplier_id:'', paid:true, lines:[] });
+  f.lines.push({ product_id:pid, name:p.name, qty, cost });
+  render();
+}
+
+function savePurchase(){
+  const f = S.pform; if(!f || !f.lines.length){ toast('أضف صنفاً واحداً على الأقل'); return; }
+  const sup = document.getElementById('pf_supplier') ? document.getElementById('pf_supplier').value : '';
+  const paid = document.getElementById('pf_paid') ? document.getElementById('pf_paid').checked : true;
+  const total = f.lines.reduce((a,l)=>a+l.qty*l.cost,0);
+  const num = Number(DB.setting('purchase_seq','1'));
+  const id = DB.uuid(), at = DB.now();
+  DB.run('INSERT INTO purchases(id,number,supplier_id,total,paid,status,created_at,device) VALUES(?,?,?,?,?,?,?,?)',
+    [id, num, sup||null, total, paid?total:0, paid?'paid':'unpaid', at, DB.deviceId()]);
+  f.lines.forEach(l=>{
+    DB.run('INSERT INTO purchase_items(id,purchase_id,product_id,name,qty,cost,total) VALUES(?,?,?,?,?,?,?)',
+      [DB.uuid(), id, l.product_id, l.name, l.qty, l.cost, l.qty*l.cost]);
+    DB.run('UPDATE products SET stock=stock+?, cost=?, updated_at=? WHERE id=?', [l.qty, l.cost, at, l.product_id]);
+    DB.logChange('product', l.product_id, 'stock_in', { qty:l.qty, cost:l.cost, purchase:num });
+  });
+  if(!paid && sup) DB.run('UPDATE suppliers SET balance=COALESCE(balance,0)+? WHERE id=?', [total, sup]);
+  DB.setSetting('purchase_seq', num+1);
+  DB.logChange('purchase', id, 'create', { number:num, total, paid });
+  S.pform = null; S.invSub = 'purchases'; S.tab = 'inventory';
+  render(); toast('تم حفظ فاتورة الشراء #'+num);
+}
+
+function purchaseHTML(id){
+  const p = DB.one(`SELECT p.*, s.name AS supplier FROM purchases p LEFT JOIN suppliers s ON s.id=p.supplier_id WHERE p.id=?`,[id]);
+  if(!p) return inventoryHTML();
+  const items = DB.all('SELECT * FROM purchase_items WHERE purchase_id=?',[id]);
+  return `<div class="scroll">
+    <div class="screenhead"><button class="btn" data-act="nav" data-nav="inventory">رجوع</button><h1>شراء #${p.number}</h1></div>
+    <div class="card">
+      <div class="row"><div class="t"><div class="n">${esc(p.supplier||'بدون مورد')}</div><div class="s">${dt(p.created_at)}</div></div><div class="v">${p.status==='paid'?'مدفوعة':'آجلة'}</div></div>
+      ${items.map(it=>`<div class="row"><div class="t"><div class="n">${esc(it.name)}</div><div class="s">${it.qty} × ${fmt(it.cost)}</div></div><div class="v">${money(it.total)}</div></div>`).join('')}
+      <div class="row"><div class="t"><div class="n">الإجمالي</div></div><div class="v" style="font-size:16px">${money(p.total)}</div></div>
+    </div>
+  </div>`;
+}
+
+function supplierFormHTML(){
+  const f = S.sform || {};
+  return `<div class="scroll">
+    <div class="screenhead"><button class="btn" data-act="nav" data-nav="inventory">رجوع</button><h1>${f.id?'تعديل مورد':'مورد جديد'}</h1></div>
+    <div class="card">
+      <div class="field"><label>اسم المورد</label><input id="sf_name" value="${esc(f.name||'')}" placeholder="مثال: مورد الجملة - العتبة"></div>
+      <div class="field"><label>الهاتف</label><input id="sf_phone" value="${esc(f.phone||'')}" placeholder="01xxxxxxxxx"></div>
+      <div class="field"><label>ملاحظة</label><input id="sf_note" value="${esc(f.note||'')}" placeholder="نوع التعامل"></div>
+      ${f.id?`<div class="row"><div class="t"><div class="n">الرصيد المستحق</div><div class="s">يُسدد من شاشة المدفوعات لاحقاً</div></div><div class="v">${money(f.balance||0)}</div></div>`:''}
+      <button class="paybtn" data-act="savesupplier" data-id="${f.id||''}">حفظ</button>
+    </div>
+  </div>`;
+}
+
+function saveSupplier(id){
+  const g = k => { const el=document.getElementById(k); return el?el.value.trim():''; };
+  const name = g('sf_name'); if(!name){ toast('اكتب اسم المورد'); return; }
+  const rec = { name, phone:g('sf_phone'), note:g('sf_note') };
+  if(id){ DB.run('UPDATE suppliers SET name=?,phone=?,note=? WHERE id=?',[rec.name,rec.phone,rec.note,id]); DB.logChange('supplier',id,'update',rec); }
+  else { const nid=DB.uuid(); DB.run('INSERT INTO suppliers(id,name,phone,note,balance,created_at) VALUES(?,?,?,?,0,?)',[nid,rec.name,rec.phone,rec.note,DB.now()]); DB.logChange('supplier',nid,'create',rec); }
+  S.sform=null; S.invSub='suppliers'; S.tab='inventory'; render(); toast('تم الحفظ');
+}
+
 /* ---------- report ---------- */
 function reportHTML(){
   const day = DB.one(`SELECT COUNT(*) n, COALESCE(SUM(total),0) t FROM invoices WHERE date(created_at)=date('now','localtime')`);
@@ -264,7 +396,7 @@ function moreHTML(){
   return `<div class="scroll">
     <div class="screenhead"><h1>المزيد</h1></div>
     <div class="card">
-      <div class="row"><div class="t"><div class="n">سند — المخزون ونقطة البيع</div><div class="s">نسخة ${(window.SandNative&&window.SandNative.version)?window.SandNative.version():'0.1.0'}</div></div><button class="btn" data-act="checkupdate">تحديث</button></div>
+      <div class="row"><div class="t"><div class="n">سند — المخزون ونقطة البيع</div><div class="s">نسخة ${(window.SandNative&&window.SandNative.version)?window.SandNative.version():APP_VERSION}</div></div><button class="btn" data-act="checkupdate">تحديث</button></div>
       <div class="row"><div class="t"><div class="n">الخطة</div><div class="s">${esc(plan.name)} — كل الميزات مفتوحة</div></div><div class="v" style="color:var(--green)">مجاناً</div></div>
       <div class="row"><div class="t"><div class="n">البيانات</div><div class="s">محفوظة على الجهاز، تعمل بدون إنترنت</div></div></div>
     </div>
@@ -279,7 +411,7 @@ function moreHTML(){
 }
 
 /* ---------- render ---------- */
-const SCREENS = { sale:saleHTML, products:productsHTML, productform:productFormHTML, invoices:invoicesHTML, invoice:()=>invoiceHTML(S.invoiceId), report:reportHTML, more:moreHTML, receipt:receiptHTML };
+const SCREENS = { sale:saleHTML, products:inventoryHTML, inventory:inventoryHTML, productform:productFormHTML, purchaseform:purchaseFormHTML, purchase:()=>purchaseHTML(S.purchaseId), supplierform:supplierFormHTML, invoices:invoicesHTML, invoice:()=>invoiceHTML(S.invoiceId), report:reportHTML, more:moreHTML, receipt:receiptHTML };
 function render(){
   const tab = S.tab;
   document.querySelectorAll('.nav button').forEach(b=>b.classList.toggle('on', b.dataset.nav===tab || (tab==='receipt'&&b.dataset.nav==='sale') || (tab==='productform'&&b.dataset.nav==='products') || (tab==='invoice'&&b.dataset.nav==='invoices')));
@@ -291,7 +423,7 @@ function render(){
 
 document.addEventListener('click', e=>{
   const b = e.target.closest('[data-act],[data-nav]'); if(!b) return;
-  if(b.dataset.nav){ S.tab = b.dataset.nav; S.q=''; if(S.tab!=='productform') S.form=null; render(); return; }
+  if(b.dataset.nav){ S.tab = b.dataset.nav; S.q=''; if(S.tab!=='productform') S.form=null; if(S.tab==='inventory') S.tab='products'; render(); return; }
   const act = b.dataset.act, id = b.dataset.id;
   switch(act){
     case 'cat': S.cat=id; render(); break;
@@ -307,6 +439,15 @@ document.addEventListener('click', e=>{
     case 'voice': toast('البيع بالصوت يأتي في الخطوة التالية'); break;
     case 'scan': toast('الماسح الضوئي يأتي في الخطوة التالية'); break;
     case 'print': window.print(); break;
+    case 'invsub': S.invSub=id; S.q=''; render(); break;
+    case 'newpurchase': S.pform={ supplier_id:'', paid:true, lines:[] }; S.tab='purchaseform'; render(); break;
+    case 'addline': addPurchaseLine(); break;
+    case 'removeline': S.pform.lines.splice(Number(id),1); render(); break;
+    case 'savepurchase': savePurchase(); break;
+    case 'purchase': S.purchaseId=id; S.tab='purchase'; render(); break;
+    case 'newsupplier': S.sform={}; S.tab='supplierform'; render(); break;
+    case 'editsupplier': S.sform = DB.one('SELECT * FROM suppliers WHERE id=?',[id]); S.tab='supplierform'; render(); break;
+    case 'savesupplier': saveSupplier(id||''); break;
     case 'newproduct': S.form={}; S.tab='productform'; render(); break;
     case 'editproduct': S.form = DB.one('SELECT * FROM products WHERE id=?',[id]); S.tab='productform'; render(); break;
     case 'saveproduct': saveProduct(id||''); break;
@@ -322,6 +463,9 @@ document.addEventListener('click', e=>{
       else toast('التحقق من التحديثات يعمل داخل التطبيق');
       break;
   }
+});
+document.addEventListener('change', e=>{
+  if(e.target.id==='pf_product'){ const p=DB.one('SELECT * FROM products WHERE id=?',[e.target.value]); if(p){ const c=document.getElementById('pf_cost'); if(c) c.value=p.cost; } }
 });
 document.addEventListener('input', e=>{
   if(e.target.id==='q'){ S.q = e.target.value; const g=$('#grid'); if(g) g.innerHTML = gridHTML(); }
