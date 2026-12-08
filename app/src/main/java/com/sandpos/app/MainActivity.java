@@ -13,6 +13,8 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
 import android.webkit.JavascriptInterface;
+
+import org.json.JSONObject;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
@@ -75,6 +77,9 @@ public class MainActivity extends Activity {
         if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 7);
         }
+        if (Build.VERSION.SDK_INT >= 31 && checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{Manifest.permission.BLUETOOTH_CONNECT}, 8);
+        }
     }
 
     private void checkNow(final boolean asNotification) {
@@ -123,6 +128,22 @@ public class MainActivity extends Activity {
         @JavascriptInterface public String version() { return BuildConfig.VERSION_NAME; }
         @JavascriptInterface public int versionCode() { return BuildConfig.VERSION_CODE; }
         @JavascriptInterface public void checkNow() { MainActivity.this.checkNow(false); }
+        @JavascriptInterface public String printers() { return Printer.list(MainActivity.this); }
+
+        @JavascriptInterface public void printText(final String address, final String text, final String callback) {
+            if (address == null || address.isEmpty()) { result(callback, "no-printer"); return; }
+            new Thread(() -> {
+                byte[] body = ("\u001B@" + (text == null ? "" : text) + "\n\n\n").getBytes(java.nio.charset.Charset.forName("UTF-8"));
+                String res = Printer.print(MainActivity.this, address, body);
+                result(callback, res);
+            }).start();
+        }
+
+        private void result(final String cb, final String value) {
+            if (cb == null || cb.isEmpty() || web == null) return;
+            runOnUiThread(() -> web.evaluateJavascript("window.SAND_PRINT_RESULT&&window.SAND_PRINT_RESULT(" + JSONObject.quote(value) + ")", null));
+        }
+
         @JavascriptInterface public void install(final String url) {
             runOnUiThread(() -> {
                 DownloadManager.Request req = new DownloadManager.Request(Uri.parse(url));

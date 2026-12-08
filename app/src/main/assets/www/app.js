@@ -2,7 +2,7 @@
    APP_VERSION must match android/app/build.gradle.kts versionName.
    Screens: sale, products, purchases, suppliers, customers, credit, invoices, reports, more.
    All data local (SQLite in IndexedDB). Features gated through Plan.on(flag). */
-const APP_VERSION='0.5.0';
+const APP_VERSION='0.6.0';
 const S = { tab:'sale', cart:[], cat:'all', q:'', form:null, invoiceId:null, lastInvoice:null, payOpen:false, method:'cash', invSub:'products', pform:null, sform:null, purchaseId:null, finSub:'invoices', creditId:'', payNow:'', customerId:null, custForm:null, payCustomer:null, rep:'today', labelQty:{}, printMode:null };
 const $ = s => document.querySelector(s);
 const esc = s => String(s==null?'':s).replace(/[&<>"']/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -523,10 +523,59 @@ function receiptPrintHTML(inv){
     <div class="rcp-thanks">شكراً لتعاملكم معنا</div>
   </div>`;
 }
+function escposText(inv){
+  const items = DB.all('SELECT * FROM invoice_items WHERE invoice_id=?',[inv.id]);
+  const shop = DB.setting('shop_name','متجر سند');
+  const cust = inv.customer_id ? DB.one('SELECT name FROM customers WHERE id=?',[inv.customer_id]) : null;
+  const L = [];
+  L.push(shop);
+  L.push('فاتورة رقم ' + inv.number);
+  L.push('--------------------------------');
+  items.forEach(it=>{
+    L.push(it.name);
+    L.push('  ' + it.qty + ' × ' + fmt(it.price) + '        ' + fmt(it.total));
+  });
+  L.push('--------------------------------');
+  L.push('الإجمالي: ' + fmt(inv.total) + ' ' + cur());
+  if(Number(inv.due)>0) L.push('الباقي: ' + fmt(inv.due) + ' ' + cur());
+  L.push((METHODS[inv.pay_method]||'') + (cust ? ' — ' + cust.name : ''));
+  L.push('شكراً لتعاملكم معنا');
+  return L.join('\n');
+}
+window.SAND_PRINT_RESULT = function(res){
+  if(res==='ok') toast('تم إرسال الفاتورة للطابعة');
+  else if(res==='permission') toast('التطبيق يحتاج إذن البلوتوث');
+  else if(res==='no-printer') toast('اختر طابعة من المزيد أولاً');
+  else toast('الطباعة لم تنجح: ' + res);
+};
 function printInvoice(){
   const inv = DB.one('SELECT * FROM invoices WHERE id=?',[S.invoiceId]) || DB.one('SELECT * FROM invoices WHERE id=?',[S.lastInvoice]) || DB.one('SELECT * FROM invoices ORDER BY created_at DESC LIMIT 1');
   if(!inv){ toast('لا توجد فاتورة للطباعة'); return; }
+  const addr = DB.setting('printer_address','');
+  if(window.SandNative && window.SandNative.printText && addr){
+    toast('جارٍ الطباعة على الطابعة');
+    window.SandNative.printText(addr, escposText(inv), 'r');
+    return;
+  }
   showPrint(receiptPrintHTML(inv));
+}
+
+/* ---------- thermal printer picker ---------- */
+function printersHTML(){
+  let list = [];
+  try { list = JSON.parse((window.SandNative && window.SandNative.printers) ? window.SandNative.printers() : '[]'); } catch(e) { list = []; }
+  const saved = DB.setting('printer_address','');
+  const rows = list.map(d=>`<div class="row" data-act="pickprinter" data-id="${esc(d.address)}" data-name="${esc(d.name)}">
+      <div class="t"><div class="n">${esc(d.name||'طابعة')}</div><div class="s">${esc(d.address)}</div></div>
+      <div class="v">${saved===d.address?'<span style="color:var(--green)">مختارة</span>':'اختيار'}</div>
+    </div>`).join('');
+  return `<div class="scroll">
+    <div class="screenhead"><h1>الطابعة الحرارية</h1><button class="btn" data-act="nav" data-nav="more">رجوع</button></div>
+    <div class="card"><div class="muted">${window.SandNative && window.SandNative.printers ? 'اختَر طابعة مقترنة بالهاتف عبر البلوتوث.' : 'اختيار الطابعة يعمل داخل تطبيق أندرويد فقط. في المتصفح تظهر معاينة الطباعة.'}</div></div>
+    <div class="card" style="padding:2px 14px;margin-top:10px">${rows || `<div class="empty">لا طابعات مقترنة</div>`}</div>
+    ${saved?`<button class="btn" style="width:100%;justify-content:center;margin-top:10px" data-act="unpickprinter">إلغاء اختيار الطابعة</button>`:''}
+    <button class="btn gold" style="width:100%;justify-content:center;margin-top:10px" data-act="testprint">طباعة تجريبية</button>
+  </div>`;
 }
 
 function closePrint(){
@@ -664,6 +713,7 @@ function moreHTML(){
       <div class="row"><div class="t"><div class="n">سند — المخزون ونقطة البيع</div><div class="s">نسخة ${(window.SandNative&&window.SandNative.version)?window.SandNative.version():APP_VERSION}</div></div><button class="btn" data-act="checkupdate">تحديث</button></div>
       <div class="row"><div class="t"><div class="n">الخطة</div><div class="s">${esc(plan.name)} — كل الميزات مفتوحة</div></div><div class="v" style="color:var(--green)">مجاناً</div></div>
       <div class="row"><div class="t"><div class="n">البيانات</div><div class="s">محفوظة على الجهاز، تعمل بدون إنترنت</div></div></div>
+      <div class="row" data-act="printers"><div class="t"><div class="n">الطابعة الحرارية</div><div class="s">${esc(DB.setting('printer_address','') ? (DB.setting('printer_name','')||'طابعة مختارة') : 'لم يتم اختيار طابعة')}</div></div><div class="v">تغيير</div></div>
     </div>
     <div class="sec-title">نسخة احتياطية</div>
     <div style="display:flex;gap:10px">
@@ -676,7 +726,7 @@ function moreHTML(){
 }
 
 /* ---------- render ---------- */
-const SCREENS = { sale:saleHTML, products:inventoryHTML, inventory:inventoryHTML, productform:productFormHTML, purchaseform:purchaseFormHTML, purchase:()=>purchaseHTML(S.purchaseId), supplierform:supplierFormHTML, invoices:financeHTML, finance:financeHTML, customers:financeHTML, credit:financeHTML, labels:labelsHTML, customerform:customerFormHTML, customer:()=>customerHTML(S.customerId), invoice:()=>invoiceHTML(S.invoiceId), report:reportHTML, more:moreHTML, receipt:receiptHTML };
+const SCREENS = { sale:saleHTML, products:inventoryHTML, inventory:inventoryHTML, productform:productFormHTML, purchaseform:purchaseFormHTML, purchase:()=>purchaseHTML(S.purchaseId), supplierform:supplierFormHTML, invoices:financeHTML, finance:financeHTML, customers:financeHTML, credit:financeHTML, labels:labelsHTML, printers:printersHTML, customerform:customerFormHTML, customer:()=>customerHTML(S.customerId), invoice:()=>invoiceHTML(S.invoiceId), report:reportHTML, more:moreHTML, receipt:receiptHTML };
 function render(){
   const tab = S.tab;
   document.querySelectorAll('.nav button').forEach(b=>b.classList.toggle('on', b.dataset.nav===tab || (tab==='receipt'&&b.dataset.nav==='sale') || (tab==='productform'&&b.dataset.nav==='products') || (tab==='invoice'&&b.dataset.nav==='invoices') || (['customers','credit','customerform','customer'].includes(tab)&&b.dataset.nav==='invoices')));
@@ -720,10 +770,26 @@ document.addEventListener('click', e=>{
     case 'invoice': S.invoiceId=id; S.tab='invoice'; render(); break;
     case 'repperiod': S.rep=id; render(); break;
     case 'labels': S.tab='labels'; render(); break;
+    case 'printers': S.tab='printers'; render(); break;
+    case 'pickprinter': DB.setSetting('printer_address', id); DB.setSetting('printer_name', b.dataset.name||''); toast('تم اختيار الطابعة'); render(); break;
+    case 'unpickprinter': DB.setSetting('printer_address',''); DB.setSetting('printer_name',''); render(); break;
+    case 'testprint': {
+      const addr2 = DB.setting('printer_address','');
+      if(window.SandNative && window.SandNative.printText && addr2){
+        window.SandNative.printText(addr2, DB.setting('shop_name','متجر سند') + '\nاختبار الطباعة\n' + new Date().toLocaleString('ar-EG'), 'r');
+      } else { showPrint('<div class="rcp"><div class="rcp-shop">'+esc(DB.setting('shop_name','متجر سند'))+'</div><div class="rcp-sub">اختبار الطباعة</div></div>'); }
+      break; }
     case 'lblplus': S.labelQty[id]=(S.labelQty[id]||0)+1; render(); break;
     case 'lblminus': S.labelQty[id]=Math.max(0,(S.labelQty[id]||0)-1); render(); break;
     case 'labelclear': S.labelQty={}; render(); break;
-    case 'labelpreview': showPrint(labelSheetHTML()); break;
+    case 'labelpreview': {
+      const a3 = DB.setting('printer_address','');
+      if(window.SandNative && window.SandNative.printText && a3){
+        const prods2 = DB.all('SELECT * FROM products ORDER BY name').filter(pr2=>(S.labelQty[pr2.id]||0)>0);
+        const lines=[]; prods2.forEach(pr2=>{ for(let i=0;i<(S.labelQty[pr2.id]||0);i++){ lines.push(pr2.name); lines.push(fmt(pr2.price)+' '+cur()); lines.push(pr2.barcode||''); lines.push(' '); } });
+        window.SandNative.printText(a3, lines.join('\n'), 'r');
+      } else showPrint(labelSheetHTML());
+      break; }
     case 'genbarcode': {
       const v = newBarcode(); const inp=document.getElementById('f_barcode'); if(inp) inp.value=v;
       const prev=document.getElementById('f_bcprev'); if(prev) prev.innerHTML=barcodeSVG(v,{height:46});
