@@ -10,7 +10,7 @@ window.addEventListener('unhandledrejection', e => {
   try { const r = e.reason; if(window.SandNative && window.SandNative.jsError) window.SandNative.jsError('promise: ' + ((r && (r.stack||r.message)) || r)); } catch(x){}
 });
 
-const APP_VERSION='0.30.0';
+const APP_VERSION='0.31.0';
 
 /* Any JavaScript failure is shown on screen instead of leaving a blank page. */
 function sandFatal(msg){
@@ -22,7 +22,7 @@ function sandFatal(msg){
 }
 window.addEventListener('error', e => sandFatal((e.message||'') + ' — ' + String(e.filename||'').split('/').pop() + ':' + (e.lineno||'')));
 window.addEventListener('unhandledrejection', e => sandFatal(String((e.reason && e.reason.message) || e.reason || '')));
-const S = { tab:'sale', cart:[], cat:'all', q:'', form:null, invoiceId:null, lastInvoice:null, payOpen:false, method:'cash', invSub:'products', pform:null, sform:null, purchaseId:null, finSub:'invoices', creditId:'', payNow:'', customerId:null, custForm:null, payCustomer:null, rep:'today', labelQty:{}, printMode:null, disc:0, edit:null, ret:null, expForm:null, editInv:null, owner:false, pin:null, acc:null, accId:null, wh:null, whId:null, incForm:null, quoteId:null, poId:null, tax:false, scan:false, scanStream:null, payCur:'', payRecv:'' };
+const S = { tab:'sale', cart:[], cat:'all', q:'', form:null, invoiceId:null, lastInvoice:null, payOpen:false, method:'cash', invSub:'products', pform:null, sform:null, purchaseId:null, finSub:'invoices', creditId:'', payNow:'', customerId:null, custForm:null, payCustomer:null, rep:'today', labelQty:{}, printMode:null, disc:0, edit:null, ret:null, expForm:null, editInv:null, owner:false, pin:null, acc:null, accId:null, wh:null, whId:null, incForm:null, quoteId:null, poId:null, tax:false, scan:false, scanStream:null, payCur:'', payRecv:'', held:false };
 const $ = s => document.querySelector(s);
 const esc = s => String(s==null?'':s).replace(/[&<>"']/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const fmt = n => (Math.round((Number(n)||0)*100)/100).toFixed(2);
@@ -156,6 +156,7 @@ function saleHTML(){
   return `<div class="scroll">
     <div class="searchrow">
       <div class="searchbox">${ICON_SEARCH}<input id="q" placeholder="ابحث باسم الصنف أو الباركود" value="${esc(S.q)}"></div>
+      ${heldCarts().length?`<button class="iconbtn" data-act="openheld" title="الفواتير المعلقة" style="font-weight:800">${heldCarts().length}</button>`:''}
       <button class="iconbtn" data-act="voice">${ICON_MIC}</button>
       <button class="iconbtn gold" data-act="scan">${ICON_SCAN}</button>
     </div>
@@ -172,7 +173,7 @@ function cartHTML(){
       <div class="cline-total">${fmt(lineNet(i))}</div>
     </div>`).join('');
   return `<div class="bottombar"><div class="cartpanel">
-    <div class="cp-head"><div class="cp-title">الفاتورة الحالية</div><div class="cp-count">${cartCount()} أصناف</div><button class="cp-hold" data-act="hold">تعليق مؤقت</button></div>
+    <div class="cp-head"><div class="cp-title">الفاتورة الحالية</div><div class="cp-count">${cartCount()} أصناف</div><button class="cp-hold" data-act="hold">تعليق مؤقت</button>${heldCarts().length?`<button class="cp-hold" data-act="openheld" style="margin-inline-start:6px">المعلقة ${heldCarts().length}</button>`:''}</div>
     <div class="cp-lines">${lines}</div>
     <div class="cpextra">
       <button class="cpchip" data-act="editinv">خصم الفاتورة${Number(S.disc)>0?' −'+fmt(S.disc):''}</button>
@@ -537,9 +538,10 @@ function saveAccTransfer(){
 
 function renderSheet(){
   const el = $('#sheet');
-  if(S.edit || S.payOpen || S.pin || S.acc || S.wh || S.tax || S.scan){ const t=document.querySelector('.toast'); if(t){ clearTimeout(t._h); t.classList.remove('on'); } }
+  if(S.edit || S.payOpen || S.pin || S.acc || S.wh || S.tax || S.scan || S.held){ const t=document.querySelector('.toast'); if(t){ clearTimeout(t._h); t.classList.remove('on'); } }
   if(S.pin){ el.hidden=false; el.innerHTML=pinScreenHTML(); return; }
   if(S.acc){ el.hidden=false; el.innerHTML=accSheetHTML(); return; }
+  if(S.held){ el.hidden=false; el.innerHTML=heldSheetHTML(); return; }
   if(S.scan){ el.hidden=false; el.innerHTML=scanSheetHTML(); setTimeout(startScan, 0); return; }
   if(S.wh){ el.hidden=false; el.innerHTML=whSheetHTML(); return; }
   if(S.tax){ el.hidden=false; el.innerHTML=`<div class="sheet"><h3>الضريبة</h3>
@@ -2125,6 +2127,50 @@ function delCurrency(i){
   render();
 }
 
+/* ---------- held carts (more than one customer at a time) ---------- */
+function heldCarts(){ return DB.all('SELECT * FROM held_carts ORDER BY created_at DESC'); }
+function heldTotal(h){ try { const items = JSON.parse(h.items||'[]'); return round2(items.reduce((s2,i)=> s2 + (Number(i.qty)||0)*(Number(i.price)||0) - (Number(i.disc)||0), 0)); } catch(e){ return 0; } }
+function heldCount(h){ try { const items = JSON.parse(h.items||'[]'); return items.reduce((s2,i)=> s2 + (Number(i.qty)||0), 0); } catch(e){ return 0; } }
+function holdCart(){
+  if(!S.cart.length){ toast('الفاتورة فاضية'); return; }
+  const n = heldCarts().length + 1;
+  const id = DB.uuid();
+  DB.run('INSERT INTO held_carts(id,label,items,disc,created_at,device) VALUES(?,?,?,?,?,?)',
+    [id, 'فاتورة معلقة ' + n, JSON.stringify(S.cart), Number(S.disc)||0, DB.now(), DB.deviceId()]);
+  DB.logChange('held', id, 'hold', { items: S.cart.length });
+  S.cart = []; S.disc = 0;
+  toast('الفاتورة اتعلقت — تقدر تبدأ واحدة تانية');
+  render();
+}
+function restoreHeld(id){
+  const h = DB.one('SELECT * FROM held_carts WHERE id=?',[id]);
+  if(!h) return;
+  if(S.cart.length){ toast('عندك فاتورة مفتوحة — علّقها الأول'); return; }
+  let items = [];
+  try { items = JSON.parse(h.items||'[]'); } catch(e){ items = []; }
+  S.cart = items; S.disc = Number(h.disc)||0; S.held = false;
+  DB.run('DELETE FROM held_carts WHERE id=?',[id]);
+  toast('رجعت الفاتورة المعلقة');
+  render();
+}
+function deleteHeld(id){
+  DB.run('DELETE FROM held_carts WHERE id=?',[id]);
+  toast('اتشالت الفاتورة المعلقة');
+  render();
+}
+function heldSheetHTML(){
+  const list = heldCarts();
+  return `<div class="sheet"><h3>الفواتير المعلقة</h3>
+    <div style="max-height:52vh;overflow:auto">
+      ${list.map(h=>`<div class="row"><div class="t"><div class="n">${esc(h.label||'فاتورة معلقة')}</div><div class="s">${heldCount(h)} وحدة · ${dt(h.created_at)}</div></div>
+        <div class="v">${money(heldTotal(h))}</div>
+        <button class="btn gold" style="margin-inline-start:8px" data-act="restoreheld" data-id="${h.id}">استرجاع</button>
+        <button class="btn" style="margin-inline-start:6px;color:var(--red)" data-act="delheld" data-id="${h.id}">حذف</button></div>`).join('') || `<div class="empty">مفيش فواتير معلقة</div>`}
+    </div>
+    <div class="muted" style="margin:8px 2px">لو عندك أكتر من عميل، علّق فاتورة الأول وابدأ واحدة تانية، وارجع لأي واحدة وقت ما تحب.</div>
+    <button class="btn" style="width:100%;justify-content:center;margin-top:8px" data-act="closesheet">رجوع</button></div>`;
+}
+
 /* ---------- customer visits ---------- */
 function visitList(kind){
   if(kind==='done') return DB.all(`SELECT v.*, c.name cname FROM visits v LEFT JOIN customers c ON c.id=v.customer_id WHERE v.status='done' ORDER BY v.done_at DESC LIMIT 12`);
@@ -2286,7 +2332,7 @@ document.addEventListener('click', e=>{
     case 'addcur': addCurrency(); break;
     case 'delcur': delCurrency(id); break;
     case 'confirmpay': doPay(); break;
-    case 'closesheet': S.payOpen=false; S.edit=null; S.acc=null; S.wh=null; S.tax=false; stopScan(); renderSheet(); break;
+    case 'closesheet': S.payOpen=false; S.edit=null; S.acc=null; S.wh=null; S.tax=false; S.held=false; stopScan(); renderSheet(); break;
     case 'taxset': S.tax=true; renderSheet(); break;
     case 'savetax': { const v=Number(($('#tx_rate')||{}).value)||0; DB.setSetting('tax_rate', Math.max(0,Math.min(100,v))); S.tax=false; renderSheet(); toast('تم حفظ نسبة الضريبة'); render(); break; }
     case 'account': S.accId=id; S.tab='account'; render(); break;
@@ -2359,7 +2405,10 @@ document.addEventListener('click', e=>{
       S.edit = null; render();
       break; }
     case 'newsale': S.tab='sale'; S.q=''; render(); break;
-    case 'hold': toast('تعليق الفواتير يأتي في الخطوة التالية'); break;
+    case 'hold': holdCart(); break;
+    case 'openheld': S.held=true; renderSheet(); break;
+    case 'restoreheld': restoreHeld(id); break;
+    case 'delheld': deleteHeld(id); break;
     case 'voice': toast('البيع بالصوت يأتي في الخطوة التالية'); break;
     case 'scan': S.scan=true; renderSheet(); break;
     case 'print': printInvoice(); break;
