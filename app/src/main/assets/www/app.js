@@ -2,8 +2,8 @@
    APP_VERSION must match android/app/build.gradle.kts versionName.
    Screens: sale, products, purchases, suppliers, customers, credit, invoices, reports, more.
    All data local (SQLite in IndexedDB). Features gated through Plan.on(flag). */
-const APP_VERSION='0.3.0';
-const S = { tab:'sale', cart:[], cat:'all', q:'', form:null, invoiceId:null, lastInvoice:null, payOpen:false, method:'cash', invSub:'products', pform:null, sform:null, purchaseId:null, finSub:'invoices', creditId:'', payNow:'', customerId:null, custForm:null, payCustomer:null };
+const APP_VERSION='0.4.0';
+const S = { tab:'sale', cart:[], cat:'all', q:'', form:null, invoiceId:null, lastInvoice:null, payOpen:false, method:'cash', invSub:'products', pform:null, sform:null, purchaseId:null, finSub:'invoices', creditId:'', payNow:'', customerId:null, custForm:null, payCustomer:null, rep:'today' };
 const $ = s => document.querySelector(s);
 const esc = s => String(s==null?'':s).replace(/[&<>"']/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const fmt = n => (Math.round((Number(n)||0)*100)/100).toFixed(2);
@@ -386,25 +386,56 @@ function saveSupplier(id){
 
 /* ---------- report ---------- */
 function reportHTML(){
-  const day = DB.one(`SELECT COUNT(*) n, COALESCE(SUM(total),0) t FROM invoices WHERE date(created_at)=date('now','localtime')`);
-  const prof = DB.one(`SELECT COALESCE(SUM(ii.qty*(ii.price-ii.cost)),0) p FROM invoice_items ii JOIN invoices i ON i.id=ii.invoice_id WHERE date(i.created_at)=date('now','localtime')`);
-  const top = DB.all(`SELECT name, SUM(qty) q, SUM(total) t FROM invoice_items GROUP BY name ORDER BY q DESC LIMIT 5`);
-  const low = DB.all(`SELECT * FROM products WHERE stock <= min_stock ORDER BY stock LIMIT 6`);
+  const per = S.rep || 'today';
+  const span = per==='week' ? "date(i.created_at) >= date('now','localtime','-6 days')"
+             : per==='month' ? "date(i.created_at) >= date('now','localtime','-29 days')"
+             : per==='today' ? "date(i.created_at) = date('now','localtime')" : "1=1";
+  const k = DB.one(`SELECT COUNT(*) n, COALESCE(SUM(i.total),0) t, COALESCE(SUM(i.paid),0) p, COALESCE(SUM(i.due),0) d FROM invoices i WHERE ${span}`);
+  const prof = DB.one(`SELECT COALESCE(SUM(ii.qty*(ii.price-ii.cost)),0) v FROM invoice_items ii JOIN invoices i ON i.id=ii.invoice_id WHERE ${span}`);
+  const items = DB.one(`SELECT COALESCE(SUM(ii.qty),0) q FROM invoice_items ii JOIN invoices i ON i.id=ii.invoice_id WHERE ${span}`);
+  const top = DB.all(`SELECT ii.name, SUM(ii.qty) q, SUM(ii.total) t FROM invoice_items ii JOIN invoices i ON i.id=ii.invoice_id WHERE ${span} GROUP BY ii.name ORDER BY t DESC LIMIT 6`);
+  const byMethod = DB.all(`SELECT i.pay_method m, COUNT(*) n, SUM(i.total) t FROM invoices i WHERE ${span} GROUP BY i.pay_method ORDER BY t DESC`);
+  const topCust = DB.all(`SELECT c.name, COUNT(*) n, SUM(i.total) t, SUM(i.due) d FROM invoices i JOIN customers c ON c.id=i.customer_id WHERE i.customer_id<>'' AND ${span} GROUP BY c.id ORDER BY t DESC LIMIT 5`);
+  const low = DB.all(`SELECT * FROM products WHERE stock <= min_stock ORDER BY stock LIMIT 8`);
+  const stockVal = DB.one(`SELECT COALESCE(SUM(stock*cost),0) c, COALESCE(SUM(stock*price),0) p, COUNT(*) n FROM products`);
+  const avg = k.n ? k.t/k.n : 0;
+  const periods = [['today','اليوم'],['week','٧ أيام'],['month','٣٠ يوم'],['all','الكل']];
   return `<div class="scroll">
-    <div class="screenhead"><h1>تقارير اليوم</h1></div>
+    <div class="screenhead"><h1>التقارير</h1></div>
+    <div class="seg">${periods.map(([k2,v])=>`<button class="seg-b ${per===k2?'on':''}" data-act="repperiod" data-id="${k2}">${v}</button>`).join('')}</div>
     <div class="stat">
-      <div class="card"><div class="k">عدد الفواتير</div><div class="num">${day.n}</div></div>
-      <div class="card"><div class="k">إجمالي المبيعات</div><div class="num">${fmt(day.t)}<span class="cur">${cur()}</span></div></div>
+      <div class="card"><div class="k">المبيعات</div><div class="num">${fmt(k.t)}<span class="cur">${cur()}</span></div></div>
+      <div class="card"><div class="k">عدد الفواتير</div><div class="num">${k.n}</div></div>
     </div>
-    ${Plan.on('reports.profit') ? `<div class="card"><div class="k" style="font-size:11px;color:var(--muted)">ربح اليوم</div><div class="num" style="font-size:22px;font-weight:800;display:flex;gap:4px;align-items:baseline">${fmt(prof.p)}<span class="cur">${cur()}</span></div></div>` : ''}
-    ${Plan.on('reports.credit') ? `<div class="card" style="margin-top:10px"><div class="k" style="font-size:11px;color:var(--muted)">إجمالي الآجل على العملاء</div><div class="num" style="font-size:22px;font-weight:800;display:flex;gap:4px;align-items:baseline">${fmt(DB.one('SELECT COALESCE(SUM(balance),0) t FROM customers').t)}<span class="cur">${cur()}</span></div></div>` : ''}
+    <div class="stat">
+      <div class="card"><div class="k">الربح</div><div class="num">${fmt(prof.v)}<span class="cur">${cur()}</span></div></div>
+      <div class="card"><div class="k">متوسط الفاتورة</div><div class="num">${fmt(avg)}<span class="cur">${cur()}</span></div></div>
+    </div>
+    <div class="stat">
+      <div class="card"><div class="k">المحصّل</div><div class="num">${fmt(k.p)}<span class="cur">${cur()}</span></div></div>
+      <div class="card"><div class="k">آجل هذه الفترة</div><div class="num" style="color:var(--red)">${fmt(k.d)}<span class="cur">${cur()}</span></div></div>
+    </div>
+    <div class="muted" style="margin:2px 0 4px">${Number(items.q)} وحدة مباعة في الفترة</div>
+
+    <div class="sec-title">حسب طريقة الدفع</div>
+    <div class="card" style="padding:2px 14px">${byMethod.map(m=>`<div class="row"><div class="t"><div class="n">${METHODS[m.m]||m.m||'غير محدد'}</div><div class="s">${m.n} فاتورة</div></div><div class="v">${money(m.t)}</div></div>`).join('') || `<div class="empty">لا مبيعات في الفترة</div>`}</div>
+
     <div class="sec-title">الأكثر بيعاً</div>
     <div class="card" style="padding:2px 14px">${top.map(t=>`<div class="row"><div class="t"><div class="n">${esc(t.name)}</div><div class="s">${Number(t.q)} وحدة</div></div><div class="v">${money(t.t)}</div></div>`).join('') || `<div class="empty">لا مبيعات بعد</div>`}</div>
+
+    ${topCust.length?`<div class="sec-title">أفضل العملاء</div>
+    <div class="card" style="padding:2px 14px">${topCust.map(c=>`<div class="row"><div class="t"><div class="n">${esc(c.name)}</div><div class="s">${c.n} فاتورة${Number(c.d)>0?' · عليه '+fmt(c.d):''}</div></div><div class="v">${money(c.t)}</div></div>`).join('')}</div>`:''}
+
+    <div class="sec-title">قيمة المخزون</div>
+    <div class="card" style="padding:2px 14px">
+      <div class="row"><div class="t"><div class="n">بسعر التكلفة</div><div class="s">${stockVal.n} صنف</div></div><div class="v">${money(stockVal.c)}</div></div>
+      <div class="row"><div class="t"><div class="n">بسعر البيع</div><div class="s">لو اتباع كله</div></div><div class="v">${money(stockVal.p)}</div></div>
+    </div>
+
     <div class="sec-title">أصناف تحتاج طلب</div>
-    <div class="card" style="padding:2px 14px">${low.map(p=>`<div class="row"><div class="t"><div class="n">${esc(p.name)}</div><div class="s">الحد ${Number(p.min_stock)}</div></div><div class="v" style="color:var(--red)">${Number(p.stock)}</div></div>`).join('') || `<div class="empty">كل الأصناف فوق حد التنبيه</div>`}</div>
+    <div class="card" style="padding:2px 14px">${low.map(p2=>`<div class="row" data-act="editproduct" data-id="${p2.id}"><div class="t"><div class="n">${esc(p2.name)}</div><div class="s">الحد ${Number(p2.min_stock)}</div></div><div class="v" style="color:var(--red)">${Number(p2.stock)}</div></div>`).join('') || `<div class="empty">كل الأصناف فوق حد التنبيه</div>`}</div>
   </div>`;
 }
-
 
 /* ---------- customers & credit ---------- */
 function customers(){
@@ -542,7 +573,7 @@ function moreHTML(){
       <button class="btn" style="flex:1;justify-content:center" data-act="restore">استعادة</button>
     </div>
     <div class="sec-title">الشاشات القادمة</div>
-    <div class="card"><div class="muted">التقارير المتقدمة، الباركود والملصقات، الطباعة الحرارية، الذكاء الاصطناعي، الخطط والاشتراك.</div></div>
+    <div class="card"><div class="muted">الباركود والملصقات، الطباعة الحرارية، الإشعارات، الذكاء الاصطناعي، الخطط والاشتراك.</div></div>
   </div>`;
 }
 
@@ -588,6 +619,7 @@ document.addEventListener('click', e=>{
     case 'editproduct': S.form = DB.one('SELECT * FROM products WHERE id=?',[id]); S.tab='productform'; render(); break;
     case 'saveproduct': saveProduct(id||''); break;
     case 'invoice': S.invoiceId=id; S.tab='invoice'; render(); break;
+    case 'repperiod': S.rep=id; render(); break;
     case 'finsub': S.finSub=id; S.tab = id==='invoices'?'finance':(id==='customers'?'customers':'credit'); render(); break;
     case 'newcustomer': S.custForm={}; S.tab='customerform'; render(); break;
     case 'editcustomer': S.custForm = DB.one('SELECT * FROM customers WHERE id=?',[id]); S.tab='customerform'; render(); break;
