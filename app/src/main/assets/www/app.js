@@ -2,7 +2,7 @@
    APP_VERSION must match android/app/build.gradle.kts versionName.
    Screens: sale, products, purchases, suppliers, customers, credit, invoices, reports, more.
    All data local (SQLite in IndexedDB). Features gated through Plan.on(flag). */
-const APP_VERSION='0.8.0';
+const APP_VERSION='0.9.0';
 
 /* Any JavaScript failure is shown on screen instead of leaving a blank page. */
 function sandFatal(msg){

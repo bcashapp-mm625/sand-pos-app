@@ -1,20 +1,11 @@
 package com.sandpos.app;
 
-import android.Manifest;
 import android.app.Activity;
-import android.app.DownloadManager;
-import android.content.BroadcastReceiver;
 import android.content.ClipData;
 import android.content.ClipboardManager;
-import android.content.Context;
-import android.content.Intent;
-import android.content.IntentFilter;
-import android.content.pm.PackageManager;
 import android.graphics.Typeface;
 import android.net.Uri;
-import android.os.Build;
 import android.os.Bundle;
-import android.os.Environment;
 import android.util.TypedValue;
 import android.view.ViewGroup;
 import android.webkit.JavascriptInterface;
@@ -32,22 +23,16 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
-import org.json.JSONObject;
-
 import java.io.ByteArrayInputStream;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.PrintWriter;
 import java.io.StringWriter;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 
 /**
- * The app shell. Everything here is written so that a failure shows a readable screen
- * instead of closing the app: the web view is created inside a guarded block, every
- * optional step is guarded on its own, and any uncaught exception is written to a file
- * that the next launch shows on screen.
+ * Safe-boot shell: one activity, one web view, and a visible error screen.
+ * No database, no background worker, no notification or Bluetooth code in this build.
  */
 public class MainActivity extends Activity {
     private static final String START_URL = "https://appassets.androidplatform.net/assets/www/index.html";
@@ -55,24 +40,7 @@ public class MainActivity extends Activity {
 
     private FrameLayout root;
     private WebView web;
-    private final ExecutorService io = Executors.newSingleThreadExecutor();
-    private long downloadId = -1;
     private volatile String stage = "بداية التشغيل";
-
-    private final BroadcastReceiver onDownloaded = new BroadcastReceiver() {
-        @Override public void onReceive(Context ctx, Intent intent) {
-            if (intent == null || !DownloadManager.ACTION_DOWNLOAD_COMPLETE.equals(intent.getAction())) return;
-            long id = intent.getLongExtra(DownloadManager.EXTRA_DOWNLOAD_ID, -1);
-            if (id != downloadId) return;
-            DownloadManager dm = (DownloadManager) getSystemService(DOWNLOAD_SERVICE);
-            Uri uri = dm.getUriForDownloadedFile(id);
-            if (uri == null) return;
-            Intent i = new Intent(Intent.ACTION_VIEW);
-            i.setDataAndType(uri, "application/vnd.android.package-archive");
-            i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
-            startActivity(i);
-        }
-    };
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
@@ -81,13 +49,11 @@ public class MainActivity extends Activity {
             root = new FrameLayout(this);
             setContentView(root);
         } catch (Throwable t) {
-            return; // nothing can be shown at all
+            return;
         }
         try {
             stage = "إنشاء الواجهة";
             buildWeb();
-            stage = "الخطوات الخلفية";
-            root.postDelayed(this::postBoot, 500);
         } catch (Throwable t) {
             showError("تعذّر تشغيل التطبيق", "مرحلة: " + stage + "\n\n" + describe(t));
             return;
@@ -96,7 +62,6 @@ public class MainActivity extends Activity {
         if (previous != null) showError("التطبيق أُغلق في المرة السابقة", previous);
     }
 
-    /* ---------- web view ---------- */
     private void buildWeb() {
         web = new WebView(this);
         WebSettings s = web.getSettings();
@@ -106,7 +71,6 @@ public class MainActivity extends Activity {
         s.setAllowFileAccess(false);
         s.setAllowContentAccess(false);
         s.setSupportZoom(false);
-        try { WebView.setWebContentsDebuggingEnabled(true); } catch (Throwable ignored) { }
 
         web.setWebViewClient(new WebViewClient() {
             @Override public WebResourceResponse shouldInterceptRequest(WebView v, WebResourceRequest req) {
@@ -118,16 +82,16 @@ public class MainActivity extends Activity {
                 showError("لم تُفتح الواجهة", req.getUrl() + "\n" + desc);
             }
             @Override public boolean onRenderProcessGone(WebView v, RenderProcessGoneDetail detail) {
-                showError("توقف محرك العرض", "انتهت عملية عرض الصفحة. أغلق التطبيق وافتحه مرة أخرى.");
+                showError("توقف محرك العرض", "أغلق التطبيق وافتحه مرة أخرى.");
                 return true;
             }
         });
         web.addJavascriptInterface(new Bridge(), "SandNative");
         root.addView(web, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        stage = "تحميل الصفحة";
         web.loadUrl(START_URL);
     }
 
-    /** Serves assets/www/* for the appassets host without any extra library. */
     private WebResourceResponse assetResponse(Uri uri) {
         try {
             if (uri == null) return null;
@@ -156,55 +120,6 @@ public class MainActivity extends Activity {
         if (n.endsWith(".png")) return "image/png";
         if (n.endsWith(".svg")) return "image/svg+xml";
         return "application/octet-stream";
-    }
-
-    /* ---------- optional work after the page is up ---------- */
-    private void postBoot() {
-        stage = "قناة الإشعارات";
-        try { Notifications.ensureChannel(this); } catch (Throwable ignored) { }
-        stage = "أذونات";
-        try { askPermissions(); } catch (Throwable ignored) { }
-        stage = "مستقبل التنزيلات";
-        try { registerDownloadReceiver(); } catch (Throwable ignored) { }
-        stage = "فحص التحديث";
-        try { checkNow(false); } catch (Throwable ignored) { }
-    }
-
-    private void askPermissions() {
-        if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
-            requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 7);
-        }
-        if (Build.VERSION.SDK_INT >= 31 && checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED) {
-            requestPermissions(new String[]{Manifest.permission.BLUETOOTH_CONNECT}, 8);
-        }
-    }
-
-    private void registerDownloadReceiver() {
-        IntentFilter f = new IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE);
-        if (Build.VERSION.SDK_INT >= 33) {
-            registerReceiver(onDownloaded, f, Context.RECEIVER_EXPORTED);
-        } else {
-            registerReceiver(onDownloaded, f);
-        }
-    }
-
-    private void checkNow(final boolean asNotification) {
-        io.execute(() -> {
-            try {
-                final UpdateCheck.Info info = UpdateCheck.fetch();
-                if (!UpdateCheck.isNewer(info)) return;
-                runOnUiThread(() -> {
-                    try {
-                        if (asNotification) Notifications.headsUp(MainActivity.this, info.version, info.url);
-                        else if (web != null) web.evaluateJavascript("window.SAND_UPDATE&&window.SAND_UPDATE(" + json(info) + ")", null);
-                    } catch (Throwable ignored) { }
-                });
-            } catch (Throwable ignored) { }
-        });
-    }
-
-    private String json(UpdateCheck.Info i) {
-        return "{\"version\":\"" + i.version + "\",\"versionCode\":" + i.code + ",\"url\":\"" + i.url + "\",\"notes\":\"" + i.notes.replace("\"", "'") + "\"}";
     }
 
     /* ---------- error screen ---------- */
@@ -249,10 +164,7 @@ public class MainActivity extends Activity {
             Button cont = new Button(this);
             cont.setText("متابعة إلى التطبيق");
             cont.setOnClickListener(v -> {
-                try {
-                    clearCrash();
-                    root.removeView(sc);
-                } catch (Throwable ignored) { }
+                try { clearCrash(); root.removeView(sc); } catch (Throwable ignored) { }
             });
 
             box.addView(h);
@@ -278,8 +190,7 @@ public class MainActivity extends Activity {
         try {
             StringWriter sw = new StringWriter();
             t.printStackTrace(new PrintWriter(sw));
-            String full = sw.toString();
-            String[] lines = full.split("\n");
+            String[] lines = sw.toString().split("\n");
             StringBuilder sb = new StringBuilder();
             sb.append(t.getClass().getName());
             if (t.getMessage() != null) sb.append(": ").append(t.getMessage());
@@ -321,84 +232,13 @@ public class MainActivity extends Activity {
         try { new File(getFilesDir(), CRASH_FILE).delete(); } catch (Throwable ignored) { }
     }
 
-    /* ---------- lifecycle ---------- */
-    @Override protected void onResume() {
-        super.onResume();
-        try {
-            if (web != null) {
-                checkNow(false);
-                String pending = getIntent() != null ? getIntent().getStringExtra("update_url") : null;
-                if (pending != null) {
-                    String v = getIntent().getStringExtra("update_version");
-                    web.evaluateJavascript("window.SAND_UPDATE&&window.SAND_UPDATE({\"version\":\"" + v + "\",\"url\":\"" + pending + "\"})", null);
-                    getIntent().removeExtra("update_url");
-                }
-            }
-        } catch (Throwable ignored) { }
-    }
-
     @Override public void onBackPressed() {
         if (web != null && web.canGoBack()) web.goBack(); else super.onBackPressed();
     }
 
-    @Override protected void onDestroy() {
-        try { unregisterReceiver(onDownloaded); } catch (Throwable ignored) { }
-        super.onDestroy();
-    }
-
-    /* ---------- bridge ---------- */
+    /** The only bridge methods in this build: the version, and a way to report a page error. */
     public class Bridge {
         @JavascriptInterface public String version() { return BuildConfig.VERSION_NAME; }
         @JavascriptInterface public int versionCode() { return BuildConfig.VERSION_CODE; }
-        @JavascriptInterface public void checkNow() { MainActivity.this.checkNow(false); }
-
-        @JavascriptInterface public void notify(final String title, final String body) {
-            runOnUiThread(() -> {
-                try { Notifications.alert(MainActivity.this, title == null ? "SAND" : title, body == null ? "" : body, 1); }
-                catch (Throwable ignored) { }
-            });
-        }
-
-        @JavascriptInterface public String printers() {
-            try { return Printer.list(MainActivity.this); } catch (Throwable t) { return "[]"; }
-        }
-
-        @JavascriptInterface public void printText(final String address, final String text, final String callback) {
-            if (address == null || address.isEmpty()) { result(callback, "no-printer"); return; }
-            new Thread(() -> {
-                String res;
-                try {
-                    byte[] body = ("\u001B@" + (text == null ? "" : text) + "\n\n\n").getBytes(java.nio.charset.Charset.forName("UTF-8"));
-                    res = Printer.print(MainActivity.this, address, body);
-                } catch (Throwable t) {
-                    res = "error: " + t.getMessage();
-                }
-                result(callback, res);
-            }).start();
-        }
-
-        private void result(final String cb, final String value) {
-            if (cb == null || cb.isEmpty() || web == null) return;
-            runOnUiThread(() -> {
-                try { web.evaluateJavascript("window.SAND_PRINT_RESULT&&window.SAND_PRINT_RESULT(" + JSONObject.quote(value) + ")", null); }
-                catch (Throwable ignored) { }
-            });
-        }
-
-        @JavascriptInterface public void install(final String url) {
-            runOnUiThread(() -> {
-                try {
-                    DownloadManager.Request req = new DownloadManager.Request(Uri.parse(url));
-                    req.setTitle("SAND — تحديث التطبيق");
-                    req.setDescription("تنزيل النسخة الجديدة");
-                    req.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
-                    req.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, "sand-pos-update.apk");
-                    DownloadManager dm = (DownloadManager) getSystemService(DOWNLOAD_SERVICE);
-                    downloadId = dm.enqueue(req);
-                } catch (Throwable t) {
-                    Toast.makeText(MainActivity.this, "تعذّر التنزيل: " + t.getMessage(), Toast.LENGTH_LONG).show();
-                }
-            });
-        }
     }
 }
